@@ -188,11 +188,77 @@ def main():
             check=False,
         )
 
+        # Mirror v2 to Hugging Face (`sanskrit-coders/manipravaalifier-slp1`)
+        subprocess.run([VENV_PY, str(REPO / "training" / "publish_hf.py")], check=False)
+
+        # Apply v2 across mangled Maṇipravāḷa corpora (leaving diffs uncommitted for review)
+        corpus_logs = []
+        vishvasa = Path.home() / "gitland/vishvAsa"
+        details_targets = [
+            (
+                vishvasa / "kalpAntaram/content/dharmaH/nibandhaH/strI-dharmaH/tryambakaH_strI-dharma-paddhatiH/sarva-prastutiH",
+                "द्राविडम्",
+            ),
+            (
+                vishvasa / "rAmAnujIyam/content/tattvam/lokAchArya-shAkhA/lokAchAryaH/shrI-vachana-bhUShaNam/sarva-prastutiH",
+                "मूलम्,सौम्य-जामाता,विळक्कम्",
+            ),
+            (
+                vishvasa / "rAmAnujIyam/content/tattvam/venkaTa-nAtha-shAkhA/venkaTanAthaH/rahasya-traya-sAraH/sarva-prastutiH",
+                "उत्तमूर्-वीरराघवः",
+            ),
+        ]
+        for tpath, keys in details_targets:
+            if tpath.is_dir():
+                r = subprocess.run(
+                    ["nice", "-n", "19", "ionice", "-c3", str(bin_path), "process-details", "--path", str(tpath), "--keys", keys],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                last_line = (r.stdout.strip().splitlines() or ["(no output)"])[-1]
+                corpus_logs.append(f"process-details {tpath.name} ({keys}): {last_line}")
+
+        # Plain-Markdown Maṇipravāḷa corpora (AchArya-hRdayam, mumuxup-paDi — excluding en/hi/te files)
+        plain_dirs = [
+            vishvasa / "rAmAnujIyam/content/tattvam/lokAchArya-shAkhA/aLHagiya-manavALa-nAyanAr/AchArya-hRdayam",
+            vishvasa / "rAmAnujIyam/content/tattvam/lokAchArya-shAkhA/lokAchAryaH/mumuxup-paDi",
+        ]
+        for pdir in plain_dirs:
+            if not pdir.is_dir():
+                continue
+            changed = 0
+            for md in sorted(pdir.rglob("*.md")):
+                rel = str(md.relative_to(pdir))
+                if (
+                    md.name == "_index.md"
+                    or rel.startswith(("en_", "hi.", "shiva-prasAda-dvivedI_hi"))
+                    or rel.endswith(("_te.md", "_hi.md", "_en.md"))
+                ):
+                    continue
+                raw = md.read_text(encoding="utf-8", errors="ignore")
+                r = subprocess.run(
+                    ["nice", "-n", "19", "ionice", "-c3", str(bin_path), "run", "--markdown"],
+                    input=raw,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                if r.returncode == 0 and r.stdout and r.stdout != raw:
+                    md.write_text(r.stdout, encoding="utf-8")
+                    changed += 1
+            corpus_logs.append(f"run --markdown {pdir.name}: {changed} files updated")
+
+        corpus_summary = "\n".join(corpus_logs)
+    else:
+        corpus_summary = "(v2 not promoted; corpora untouched)"
+
     summary = (
         f"manipravaalifier v2 (16-epoch dictionary-enriched) run completed!\n\n"
         f"v1: F1={v1_f1:.2f}%, CER={v1_cer:.2f}%, TamFP={v1_fp}/56\n"
         f"v2: F1={v2_f1:.2f}%, CER={v2_cer:.2f}%, TamFP={v2_fp}/56\n"
-        f"Promoted & released v0.2.0: {promoted}\n\n"
+        f"Promoted, released v0.2.0, and mirrored to HF: {promoted}\n\n"
+        f"Corpus updates (uncommitted for review):\n{corpus_summary}\n\n"
         f"{eval_out}\n"
     )
     SENTINEL.write_text(json.dumps({"v1_f1": v1_f1, "v2_f1": v2_f1, "promoted": promoted}, indent=2), encoding="utf-8")
