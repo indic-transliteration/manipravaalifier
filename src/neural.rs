@@ -251,8 +251,8 @@ fn infer_encoded(
 
     for i in 0..total {
         let inv = 1.0 / acc_w[i].max(1e-6);
-        for op in 0..NUM_EDIT_OPS {
-            acc_logits[i][op] *= inv;
+        for v in &mut acc_logits[i] {
+            *v *= inv;
         }
         acc_skt[i] *= inv;
     }

@@ -156,14 +156,10 @@ pub fn is_phonetically_compatible(input: &str, candidate: &str) -> bool {
     // Also handle word-final `म्` <-> `ं` (`M` <-> `N`)
     let s_in = l_in.trim_end_matches(['M', 'N']);
     let s_cand = l_cand.trim_end_matches(['M', 'N']);
-    if !s_in.is_empty()
+    !s_in.is_empty()
         && s_in == s_cand
         && l_in.ends_with(['M', 'N'])
         && l_cand.ends_with(['M', 'N'])
-    {
-        return true;
-    }
-    false
 }
 
 /// Guard a full candidate sentence (e.g. from an LLM) word-by-word against the input sentence.
