@@ -352,11 +352,20 @@ pub fn neural_manipravaalify(
                         }
                     }
 
-                    // Guard 1: Never flip native Tamil retroflex `ळ` (`L`) -> `ल` (`l`) inside a Tamil-marked word
-                    if has_tam_excl {
-                        for (k, op) in ops.iter_mut().enumerate().take(w_end).skip(w_start) {
-                            if enc.eslp[k] == b'L' && *op != OP_KEEP {
-                                *op = OP_KEEP;
+                    // Guard 1: Never flip native Tamil retroflex `ळ` (`L`) -> `ल` (`l`) unless
+                    // the edited word is attested in `sanskrit.fst` (protects `पार्क्कमाट्टाळ्`,
+                    // `नम्मैयळिक्कुम्`, `ळिरण्डुक्कुम्`, `आळुमडैक्कलमॆऩ्`).
+                    let any_l_flip = (w_start..w_end).any(|k| enc.eslp[k] == b'L' && ops[k] != OP_KEEP);
+                    if any_l_flip {
+                        let cand_eslp = crate::codec::apply_ops(word_slice, &ops[w_start..w_end]);
+                        let attested_skt = lexicon
+                            .map(|lex| lex.sanskrit_attestation_bonus(&cand_eslp) > 0.0)
+                            .unwrap_or(false);
+                        if has_tam_excl || !attested_skt {
+                            for (k, op) in ops.iter_mut().enumerate().take(w_end).skip(w_start) {
+                                if enc.eslp[k] == b'L' && *op != OP_KEEP {
+                                    *op = OP_KEEP;
+                                }
                             }
                         }
                     }
