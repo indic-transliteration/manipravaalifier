@@ -1,0 +1,15 @@
+{
+  "architecture": "ConformerEditTagger",
+  "vocab_size": 85,
+  "num_phon_cats": 14,
+  "num_edit_ops": 73,
+  "d_model": 256,
+  "n_layers": 8,
+  "n_heads": 8,
+  "d_ff": 1024,
+  "kernel_size": 7,
+  "n_params": 12178762,
+  "best_val_edit_f1": 93.77,
+  "train_examples": 102293,
+  "val_examples": 3142
+}

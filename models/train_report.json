@@ -1,0 +1,35 @@
+[
+  {
+    "val_loss": 0.0461,
+    "edit_prec": 89.0,
+    "edit_rec": 92.22,
+    "edit_f1": 90.58,
+    "tam_fpr": 0.1353,
+    "tam_fp_chars": 107,
+    "epoch": 1,
+    "train_loss": 0.1546,
+    "secs": 312.4
+  },
+  {
+    "val_loss": 0.0368,
+    "edit_prec": 91.52,
+    "edit_rec": 93.91,
+    "edit_f1": 92.7,
+    "tam_fpr": 0.0632,
+    "tam_fp_chars": 50,
+    "epoch": 2,
+    "train_loss": 0.044,
+    "secs": 306.2
+  },
+  {
+    "val_loss": 0.0337,
+    "edit_prec": 91.91,
+    "edit_rec": 95.7,
+    "edit_f1": 93.77,
+    "tam_fpr": 0.1024,
+    "tam_fp_chars": 81,
+    "epoch": 3,
+    "train_loss": 0.0297,
+    "secs": 305.5
+  }
+]

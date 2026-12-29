@@ -1,0 +1,32 @@
+[package]
+name = "manipravaalifier"
+version = "0.1.0"
+edition = "2021"
+authors = ["Sanskrit programmers <sanskrit-programmers@googlegroups.com>"]
+description = "Neural + phonetic-constrained Maṇipravāḷifier: restores Sanskrit forms mangled by deficient Tamil script transliteration while preserving Tamil untouched."
+license = "MIT"
+repository = "https://github.com/indic-transliteration/manipravaalifier"
+homepage = "https://github.com/indic-transliteration/manipravaalifier"
+readme = "README.md"
+keywords = ["sanskrit", "tamil", "manipravala", "transliteration", "onnx"]
+categories = ["text-processing"]
+
+[dependencies]
+sanscript = "0.3.6"
+ort = { version = "=2.0.0-rc.11", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
+fst = "0.4"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+regex = "1"
+rayon = "1"
+walkdir = "2"
+rand = "0.9"
+ureq = { version = "2.10", features = ["json"] }
+glob = "0.3"
+unicode-normalization = "0.1"
+
+[profile.release]
+lto = true
+opt-level = 3
