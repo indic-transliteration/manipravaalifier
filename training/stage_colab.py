@@ -17,9 +17,9 @@ DEFAULT_OAUTH_KEY = os.path.expanduser(
     "~/gitland/vvasuki-git/sysconf/kunchikA/google/proofing/ocr_app_oauth.json"
 )
 DEFAULT_FOLDER_KEY = "0B1_QBT-hoqqVa0xDRHFmM2EzWUk"  # artha अर्थ / ocr-test (or MyDrive folder)
-BATCH_ZIP_NAME = "manipravaalifier_train_batch.zip"
-NOTEBOOK_NAME = "manipravaalifier_train_colab.ipynb"
-RESULTS_ZIP_NAME = "manipravaalifier_models.zip"
+BATCH_ZIP_NAME = "manipravaalifier_v2_batch.zip"
+NOTEBOOK_NAME = "manipravaalifier_v2_colab.ipynb"
+RESULTS_ZIP_NAME = "manipravaalifier_v2_models.zip"
 
 
 def pack_jsonl_to_npz(jsonl_path: Path, npz_path: Path):
@@ -97,16 +97,22 @@ def build_notebook(nb_path: Path, epochs: int = 16, batch_size: int = 64):
         ),
         make_cell(
             f"#@title 4. Locate and unpack {BATCH_ZIP_NAME}\n"
-            "import shutil, zipfile\n"
+            "import shutil, subprocess, sys, zipfile\n"
             "from pathlib import Path\n"
             f"ZIP_NAME = '{BATCH_ZIP_NAME}'\n"
+            "BATCH_DRIVE_ID = '1NJ1q6iWZRN2X-KM2tdh3sDrSFvym5-XD'\n"
             "BATCH = Path('/content/manipravaalifier_batch')\n"
             "DRIVE = Path('/content/drive/MyDrive')\n"
             "cands = [Path('/content') / ZIP_NAME, DRIVE / ZIP_NAME, DRIVE / 'artha अर्थ' / 'ocr-test' / ZIP_NAME, DRIVE / 'remote_jobs' / ZIP_NAME]\n"
             "src = next((p for p in cands if p.is_file()), None)\n"
             "if src is None and DRIVE.is_dir():\n"
             "    src = next(iter(sorted(DRIVE.rglob(ZIP_NAME))[:1]), None)\n"
-            "assert src is not None, f'Could not find {ZIP_NAME} in /content or Drive!'\n"
+            "if src is None:\n"
+            "    subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'gdown'])\n"
+            "    dst = Path('/content') / ZIP_NAME\n"
+            "    subprocess.check_call(['gdown', '--id', BATCH_DRIVE_ID, '-O', str(dst)])\n"
+            "    src = dst\n"
+            "assert src is not None and src.is_file(), f'Could not locate or download {ZIP_NAME}!'\n"
             "if BATCH.exists(): shutil.rmtree(BATCH)\n"
             "with zipfile.ZipFile(src) as zf: zf.extractall(BATCH)\n"
             "print('Unpacked:', src, '->', list(BATCH.iterdir()))\n"
@@ -124,9 +130,17 @@ def build_notebook(nb_path: Path, epochs: int = 16, batch_size: int = 64):
             "    '--out-dir', str(OUT),\n"
             f"    '--epochs', '{epochs}',\n"
             f"    '--batch-size', '{batch_size}',\n"
+            "    '--d-model', '256',\n"
+            "    '--n-layers', '8',\n"
+            "    '--n-heads', '8',\n"
+            "    '--d-ff', '1024',\n"
+            "    '--lr', '8e-4',\n"
+            "    '--max-train-minutes', '120',\n"
             "]\n"
             "print('Running:', ' '.join(cmd), flush=True)\n"
-            "env = os.environ.copy(); env['PYTHONUNBUFFERED'] = '1'\n"
+            "env = os.environ.copy()\n"
+            "env['PYTHONUNBUFFERED'] = '1'\n"
+            "env['PYTORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'\n"
             "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)\n"
             "for line in proc.stdout: print(line, end='', flush=True)\n"
             "rc = proc.wait()\n"
@@ -138,7 +152,7 @@ def build_notebook(nb_path: Path, epochs: int = 16, batch_size: int = 64):
             "from pathlib import Path\n"
             "OUT = Path('/content/manipravaalifier_out')\n"
             f"ARCHIVE = Path('/content/{RESULTS_ZIP_NAME}')\n"
-            "KEEP = ['manipravaalifier_slp1.onnx', 'manipravaalifier_slp1_int8.onnx', 'config.json', 'train_report.json']\n"
+            "KEEP = ['manipravaalifier_slp1.onnx', 'manipravaalifier_slp1.onnx.data', 'manipravaalifier_slp1_int8.onnx', 'config.json', 'train_report.json']\n"
             "with zipfile.ZipFile(ARCHIVE, 'w', compression=zipfile.ZIP_DEFLATED) as zf:\n"
             "    for name in KEEP:\n"
             "        p = OUT / name\n"
@@ -148,6 +162,11 @@ def build_notebook(nb_path: Path, epochs: int = 16, batch_size: int = 64):
             "dest_dir.mkdir(parents=True, exist_ok=True)\n"
             "shutil.copy(ARCHIVE, dest_dir / ARCHIVE.name)\n"
             "print('Saved to Drive:', dest_dir / ARCHIVE.name)\n"
+            "try:\n"
+            "    from google.colab import files\n"
+            "    files.download(str(ARCHIVE))\n"
+            "except Exception as e:\n"
+            "    print('Browser download skipped:', e)\n"
         ),
     ]
     nb = {
