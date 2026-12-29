@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use manipravaalifier::codec::{all_op_names, NUM_EDIT_OPS, NUM_PHON_CATS, VOCAB_CHARS, VOCAB_SIZE};
 use manipravaalifier::data_builder::{build_datasets, BuildDataConfig};
 use manipravaalifier::degrade::{degrade_text, DegradeProfile};
+use manipravaalifier::dict_builder::{build_dictionaries, BuildDictsConfig};
 use manipravaalifier::eval::{evaluate_engine, load_benchmark_suite};
 use manipravaalifier::lexicon::SanskritLexicon;
 use manipravaalifier::llm_backend::LlmConfig;
@@ -61,6 +62,11 @@ enum Cmd {
         #[arg(long, default_value_t = 42)]
         seed: u64,
     },
+    /// Build dual Extended-SLP1 Sanskrit + Native Tamil FST dictionaries from local indic-dict Babylon files.
+    BuildDicts {
+        #[arg(long, default_value = "data")]
+        out_dir: PathBuf,
+    },
     /// Build parallel Extended-SLP1 training & held-out validation JSONL shards from vishvAsa corpora.
     BuildData {
         #[arg(long)]
@@ -80,6 +86,38 @@ enum Cmd {
     ExportCodec {
         #[arg(long, default_value = "training/codec_spec.json")]
         out: PathBuf,
+    },
+    /// Download pre-trained ONNX weights and dual FST dictionaries from GitHub Releases (default) or Hugging Face.
+    DownloadModel {
+        /// Base download URL (defaults to GitHub Release v0.1.0; or pass e.g. `https://huggingface.co/sanskrit-coders/manipravaalifier-slp1/resolve/main`).
+        #[arg(
+            long,
+            default_value = "https://github.com/indic-transliteration/manipravaalifier/releases/download/v0.1.0"
+        )]
+        base_url: String,
+        #[arg(long, default_value = "models")]
+        model_dir: PathBuf,
+        #[arg(long, default_value = "data")]
+        data_dir: PathBuf,
+        #[arg(long)]
+        int8_only: bool,
+    },
+    /// Process matching `<details><summary>...</summary>` blocks across a Hugo Markdown file or directory.
+    ProcessDetails {
+        /// File or directory of `.md` files to process.
+        #[arg(long)]
+        path: PathBuf,
+        /// Comma-separated summary prefixes to process (e.g. `मूलम्,सौम्य-जामाता` or `द्राविडम्`).
+        #[arg(long)]
+        keys: String,
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 1)]
+        passes: usize,
+        #[arg(long)]
+        int8: bool,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Evaluate engines (no-op, legacy manual.tsv, neural ONNX, neural+FST, optional LLM) on a TOML benchmark.
     Eval {
@@ -161,6 +199,18 @@ fn main() {
             println!("{}", degrade_text(&text, prof, &mut rng));
             Ok(())
         }
+        Cmd::BuildDicts { out_dir } => {
+            let cfg = BuildDictsConfig {
+                out_dir,
+                ..Default::default()
+            };
+            build_dictionaries(&cfg).map(|st| {
+                println!(
+                    "Built dual FST dicts: sanskrit={} entries, tamil_native={} entries, madras_etymology_pairs={}",
+                    st.sanskrit_entries, st.tamil_native_entries, st.etymology_pairs
+                );
+            })
+        }
         Cmd::BuildData {
             vishvasa_root,
             out_dir,
@@ -214,6 +264,114 @@ fn main() {
             fs::write(&out, serde_json::to_string_pretty(&spec).unwrap())
                 .map_err(|e| e.to_string())
                 .map(|_| println!("Wrote codec spec to {}", out.display()))
+        }
+        Cmd::DownloadModel {
+            base_url,
+            model_dir,
+            data_dir,
+            int8_only,
+        } => {
+            fs::create_dir_all(&model_dir).map_err(|e| e.to_string()).unwrap();
+            fs::create_dir_all(&data_dir).map_err(|e| e.to_string()).unwrap();
+            let base = base_url.trim_end_matches('/');
+            let mut targets: Vec<(&str, PathBuf)> = vec![
+                ("config.json", model_dir.join("config.json")),
+                ("manipravaalifier_slp1_int8.onnx", model_dir.join("manipravaalifier_slp1_int8.onnx")),
+                ("sanskrit.fst", data_dir.join("sanskrit.fst")),
+                ("tamil_native.fst", data_dir.join("tamil_native.fst")),
+            ];
+            if !int8_only {
+                targets.push(("manipravaalifier_slp1.onnx", model_dir.join("manipravaalifier_slp1.onnx")));
+                targets.push(("manipravaalifier_slp1.onnx.data", model_dir.join("manipravaalifier_slp1.onnx.data")));
+            }
+            let mut err: Result<(), String> = Ok(());
+            for (fname, dst) in targets {
+                let url = format!("{base}/{fname}");
+                eprintln!("Downloading {url} -> {}", dst.display());
+                match ureq::get(&url).call() {
+                    Ok(resp) => {
+                        let mut reader = resp.into_reader();
+                        let mut buf = Vec::new();
+                        if let Err(e) = std::io::Read::read_to_end(&mut reader, &mut buf) {
+                            err = Err(format!("read {url}: {e}"));
+                            break;
+                        }
+                        if let Err(e) = fs::write(&dst, &buf) {
+                            err = Err(format!("write {}: {e}", dst.display()));
+                            break;
+                        }
+                        eprintln!("  saved {} ({:.2} MB)", dst.display(), buf.len() as f64 / 1e6);
+                    }
+                    Err(e) => {
+                        // Optional external `.onnx.data` may not exist if ONNX is single-file
+                        if fname.ends_with(".onnx.data") {
+                            eprintln!("  skipped optional {fname} ({e})");
+                        } else {
+                            err = Err(format!("download {url}: {e}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            err
+        }
+        Cmd::ProcessDetails {
+            path,
+            keys,
+            model_dir,
+            passes,
+            int8,
+            dry_run,
+        } => {
+            let prefixes: Vec<String> = keys
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut mp = Manipravaalifier::new().with_passes(passes);
+            mp.neural_cfg.prefer_int8 = int8;
+            if let Some(d) = model_dir {
+                mp = mp.with_model_dir(d);
+            }
+            let files: Vec<PathBuf> = if path.is_file() {
+                vec![path]
+            } else {
+                walkdir::WalkDir::new(&path)
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| e.file_type().is_file() && e.path().extension().and_then(|s| s.to_str()) == Some("md"))
+                    .map(|e| e.into_path())
+                    .collect()
+            };
+            let mut total_blocks = 0usize;
+            let mut changed_files = 0usize;
+            let mut res_err: Result<(), String> = Ok(());
+            for f in files {
+                let Ok(raw) = fs::read_to_string(&f) else { continue; };
+                match process_matching_details_in_md(&raw, &prefixes, &mp) {
+                    Ok((updated, n_blocks)) => {
+                        total_blocks += n_blocks;
+                        if updated != raw {
+                            changed_files += 1;
+                            if !dry_run {
+                                if let Err(e) = fs::write(&f, &updated) {
+                                    res_err = Err(format!("write {}: {e}", f.display()));
+                                    break;
+                                }
+                            }
+                            println!("{} ({n_blocks} blocks{})", f.display(), if dry_run { ", dry-run" } else { "" });
+                        }
+                    }
+                    Err(e) => {
+                        res_err = Err(format!("process {}: {e}", f.display()));
+                        break;
+                    }
+                }
+            }
+            if res_err.is_ok() {
+                println!("Processed {total_blocks} matching blocks across {changed_files} changed files.");
+            }
+            res_err
         }
         Cmd::Eval {
             suite,
@@ -319,4 +477,72 @@ fn main() {
         eprintln!("Error: {e}");
         std::process::exit(1);
     }
+}
+
+/// Replace only leaf `<details><summary>TITLE</summary>BODY</details>` bodies whose `TITLE`
+/// starts with any prefix in `prefixes`, preserving everything else in the Markdown file byte-for-byte.
+fn process_matching_details_in_md(
+    md: &str,
+    prefixes: &[String],
+    mp: &Manipravaalifier,
+) -> Result<(String, usize), String> {
+    let mut out = String::with_capacity(md.len());
+    let mut pos = 0usize;
+    let mut last_emitted = 0usize;
+    let mut count = 0usize;
+    let n = md.len();
+
+    while pos < n {
+        let Some(rel_open) = md[pos..].find("<details") else {
+            break;
+        };
+        let open_pos = pos + rel_open;
+        let Some(rel_sum) = md[open_pos..].find("<summary>") else {
+            pos = open_pos + 8;
+            continue;
+        };
+        let sum_start = open_pos + rel_sum;
+        if sum_start - open_pos > 64 {
+            pos = open_pos + 8;
+            continue;
+        }
+        // Tolerate minor malformed `<summary>द्राविडम्<summary>` seen in legacy files
+        let sum_after = sum_start + 9;
+        let close_tag = md[sum_after..].find("</summary>").map(|r| (r, 10usize))
+            .or_else(|| md[sum_after..].find("<summary>").map(|r| (r, 9usize)));
+        let Some((rel_se, tag_len)) = close_tag else {
+            pos = sum_after;
+            continue;
+        };
+        if rel_se > 200 {
+            pos = sum_after;
+            continue;
+        }
+        let sum_end = sum_after + rel_se;
+        let title = md[sum_after..sum_end].trim();
+        let body_start = sum_end + tag_len;
+
+        let Some(rel_close) = md[body_start..].find("</details>") else {
+            break;
+        };
+        let close_pos = body_start + rel_close;
+        // Skip wrapper blocks that contain nested `<details`
+        if md[body_start..close_pos].contains("<details") {
+            pos = body_start;
+            continue;
+        }
+
+        if prefixes.iter().any(|p| title.starts_with(p.as_str())) {
+            let body = &md[body_start..close_pos];
+            let restored = mp.restore_markdown(body)?;
+            out.push_str(&md[last_emitted..body_start]);
+            out.push_str(&restored);
+            last_emitted = close_pos;
+            count += 1;
+        }
+        pos = close_pos + 10;
+    }
+
+    out.push_str(&md[last_emitted..]);
+    Ok((out, count))
 }

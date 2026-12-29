@@ -93,13 +93,14 @@ class PackedManipravalaDataset(Dataset):
 
 
 class BucketBatchSampler:
-    """Groups sequences of similar length into batches to minimize wasted padding (~2x faster GPU training)."""
+    """Groups sequences of similar length into batches to minimize wasted padding (~2x faster)."""
 
-    def __init__(self, lengths, batch_size: int, shuffle: bool = True, bucket_mult: int = 32):
+    def __init__(self, lengths, batch_size: int, shuffle: bool = True, bucket_mult: int = 32, drop_last: bool = False):
         self.lengths = np.asarray(lengths)
         self.batch_size = batch_size
         self.shuffle = shuffle
         self.bucket_size = batch_size * bucket_mult
+        self.drop_last = drop_last
 
     def __iter__(self):
         n = len(self.lengths)
@@ -110,17 +111,26 @@ class BucketBatchSampler:
             order = np.argsort(self.lengths[chunk])
             chunk = chunk[order]
             for b in range(0, len(chunk), self.batch_size):
-                batches.append(chunk[b : b + self.batch_size].tolist())
+                grp = chunk[b : b + self.batch_size].tolist()
+                if self.drop_last and len(grp) < self.batch_size:
+                    continue
+                batches.append(grp)
         if self.shuffle:
             random.shuffle(batches)
         yield from batches
 
     def __len__(self):
+        if self.drop_last:
+            return len(self.lengths) // self.batch_size
         return (len(self.lengths) + self.batch_size - 1) // self.batch_size
 
 
-def collate_batch(batch):
-    max_l = max(len(x[0]) for x in batch)
+def collate_batch(batch, fixed_buckets=None):
+    raw_max_l = max(len(x[0]) for x in batch)
+    if fixed_buckets:
+        max_l = next((b for b in fixed_buckets if b >= raw_max_l), fixed_buckets[-1])
+    else:
+        max_l = raw_max_l
     bsz = len(batch)
     ids = torch.zeros((bsz, max_l), dtype=torch.long)
     cats = torch.zeros((bsz, max_l), dtype=torch.long)
@@ -130,11 +140,11 @@ def collate_batch(batch):
     is_tam = torch.zeros((bsz,), dtype=torch.float32)
 
     for i, (id_a, cat_a, op_a, skt_a, tam_flag) in enumerate(batch):
-        l = len(id_a)
-        ids[i, :l] = torch.from_numpy(id_a.astype(np.int64))
-        cats[i, :l] = torch.from_numpy(cat_a.astype(np.int64))
-        ops[i, :l] = torch.from_numpy(op_a.astype(np.int64))
-        skt[i, :l] = torch.from_numpy(skt_a.astype(np.int64))
+        l = min(len(id_a), max_l)
+        ids[i, :l] = torch.from_numpy(id_a[:l].astype(np.int64))
+        cats[i, :l] = torch.from_numpy(cat_a[:l].astype(np.int64))
+        ops[i, :l] = torch.from_numpy(op_a[:l].astype(np.int64))
+        skt[i, :l] = torch.from_numpy(skt_a[:l].astype(np.int64))
         mask[i, :l] = 1.0
         is_tam[i] = float(tam_flag)
 
@@ -366,6 +376,18 @@ def export_onnx(model: nn.Module, out_dir: Path, vocab_size: int, num_phon_cats:
         opset_version=18,
         do_constant_folding=True,
     )
+    # Merge any external .onnx.data into a single self-contained .onnx file
+    try:
+        import onnx
+
+        ext_data = fp32_path.with_suffix(".onnx.data")
+        if ext_data.is_file():
+            m = onnx.load(str(fp32_path), load_external_data=True)
+            onnx.save_model(m, str(fp32_path), save_as_external_data=False)
+            ext_data.unlink(missing_ok=True)
+            print(f"Merged external weights into single-file ONNX: {fp32_path}")
+    except Exception as e:
+        print(f"Note: keeping external ONNX data: {e}")
     print(f"Exported FP32 ONNX: {fp32_path} ({fp32_path.stat().st_size / 1e6:.2f} MB)")
 
     # Verify numerical parity with onnxruntime
@@ -418,6 +440,7 @@ def main():
     ap.add_argument("--dropout", type=float, default=0.1)
     ap.add_argument("--edit-weight", type=float, default=2.2)
     ap.add_argument("--max-train-minutes", type=float, default=14.0)
+    ap.add_argument("--tpu", action="store_true", help="Train on Kaggle TPU via torch_xla")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
@@ -431,11 +454,37 @@ def main():
     num_edit_ops = spec["num_edit_ops"]
     legal_masks_np = np.asarray(spec["legal_masks"], dtype=np.bool_)
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    n_gpus = torch.cuda.device_count() if device.type == "cuda" else 0
-    print(f"Device: {device} (gpus={n_gpus}) | vocab={vocab_size} cats={num_phon_cats} ops={num_edit_ops}", flush=True)
-    if device.type != "cuda":
-        raise RuntimeError("Refusing to train on CPU! Please run on Colab/Kaggle GPU.")
+    use_tpu = False
+    xm = None
+    if args.tpu or (not torch.cuda.is_available()):
+        try:
+            os.environ.setdefault("PJRT_DEVICE", "TPU")
+            import torch_xla
+            import torch_xla.core.xla_model as xm_mod
+
+            xm = xm_mod
+            device = torch_xla.device() if hasattr(torch_xla, "device") else xm.xla_device()
+            hw = xm.xla_device_hw(device) if hasattr(xm, "xla_device_hw") else "UNKNOWN"
+            print(f"XLA device={device}, hw={hw}, PJRT_DEVICE={os.environ.get('PJRT_DEVICE')}", flush=True)
+            if args.tpu and str(hw).upper() == "CPU":
+                raise RuntimeError("XLA fell back to CPU instead of TPU — aborting fast!")
+            use_tpu = True
+            n_gpus = 0
+        except Exception as e:
+            if args.tpu:
+                raise RuntimeError(f"Requested --tpu but torch_xla failed: {e}") from e
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            n_gpus = torch.cuda.device_count() if device.type == "cuda" else 0
+    else:
+        device = torch.device("cuda")
+        n_gpus = torch.cuda.device_count()
+
+    print(
+        f"Device: {device} (tpu={use_tpu}, gpus={n_gpus}) | vocab={vocab_size} cats={num_phon_cats} ops={num_edit_ops}",
+        flush=True,
+    )
+    if (not use_tpu) and device.type != "cuda":
+        raise RuntimeError("Refusing to train on CPU! Please run on Colab/Kaggle GPU or TPU.")
 
     legal_mask_table = torch.from_numpy(legal_masks_np).to(device)
 
@@ -447,19 +496,22 @@ def main():
     train_lens = np.diff(train_ds.offsets) if train_ds._mode == "flat" else [len(x) for x in train_ds.ids]
     val_lens = np.diff(val_ds.offsets) if val_ds._mode == "flat" else [len(x) for x in val_ds.ids]
 
+    fixed_buckets = (128, 256, 384, 512) if use_tpu else None
+    collate_fn = (lambda b: collate_batch(b, fixed_buckets=fixed_buckets)) if fixed_buckets else collate_batch
+
     train_loader = DataLoader(
         train_ds,
-        batch_sampler=BucketBatchSampler(train_lens, args.batch_size, shuffle=True),
+        batch_sampler=BucketBatchSampler(train_lens, args.batch_size, shuffle=True, drop_last=use_tpu),
         num_workers=2,
-        pin_memory=True,
-        collate_fn=collate_batch,
+        pin_memory=(not use_tpu),
+        collate_fn=collate_fn,
     )
     val_loader = DataLoader(
         val_ds,
         batch_sampler=BucketBatchSampler(val_lens, args.batch_size, shuffle=False),
         num_workers=2,
-        pin_memory=True,
-        collate_fn=collate_batch,
+        pin_memory=(not use_tpu),
+        collate_fn=collate_fn,
     )
 
     base_model = ManipravaalifierNet(
@@ -475,7 +527,7 @@ def main():
     ).to(device)
     n_params = sum(p.numel() for p in base_model.parameters())
     print(f"Model parameters: {n_params:,}", flush=True)
-    model = nn.DataParallel(base_model) if n_gpus > 1 else base_model
+    model = nn.DataParallel(base_model) if ((not use_tpu) and n_gpus > 1) else base_model
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     total_steps = args.epochs * len(train_loader)
@@ -488,7 +540,7 @@ def main():
         return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog))
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-    scaler = torch.amp.GradScaler("cuda")
+    scaler = None if use_tpu else torch.amp.GradScaler("cuda")
 
     best_f1 = -1.0
     best_path = args.out_dir / "best.pt"
@@ -499,15 +551,20 @@ def main():
         ep_t0 = time.time()
         tr_loss = 0.0
         for step, (ids, cats, ops, skt, mask, is_tam) in enumerate(train_loader, 1):
-            ids = ids.to(device, non_blocking=True)
-            cats = cats.to(device, non_blocking=True)
-            ops = ops.to(device, non_blocking=True)
-            skt = skt.to(device, non_blocking=True)
-            mask = mask.to(device, non_blocking=True)
-            is_tam = is_tam.to(device, non_blocking=True)
+            ids = ids.to(device, non_blocking=(not use_tpu))
+            cats = cats.to(device, non_blocking=(not use_tpu))
+            ops = ops.to(device, non_blocking=(not use_tpu))
+            skt = skt.to(device, non_blocking=(not use_tpu))
+            mask = mask.to(device, non_blocking=(not use_tpu))
+            is_tam = is_tam.to(device, non_blocking=(not use_tpu))
 
             optimizer.zero_grad(set_to_none=True)
-            with torch.amp.autocast("cuda", dtype=torch.float16):
+            amp_ctx = (
+                torch.amp.autocast("xla", dtype=torch.bfloat16)
+                if use_tpu
+                else torch.amp.autocast("cuda", dtype=torch.float16)
+            )
+            with amp_ctx:
                 edit_logits, skt_logits = model(ids, cats, mask)
                 leg = legal_mask_table[ids]
                 masked_logits = edit_logits.masked_fill(~leg, -1e4)
@@ -521,7 +578,7 @@ def main():
                 ).view_as(ops)
                 valid = (ops != -100).float()
                 nonkeep = (ops > 0).float()
-                tam_boost = is_tam.unsqueeze(1) * 0.5  # extra penalty on pure-Tamil false positives
+                tam_boost = is_tam.unsqueeze(1) * 0.6
                 tok_w = valid * (1.0 + (args.edit_weight - 1.0) * nonkeep + tam_boost)
                 edit_loss = (ce * tok_w).sum() / tok_w.sum().clamp(min=1.0)
 
@@ -537,15 +594,24 @@ def main():
 
                 loss = edit_loss + 0.25 * skt_loss
 
-            scaler.scale(loss).backward()
-            scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            scaler.step(optimizer)
-            scaler.update()
-            scheduler.step()
+            if use_tpu:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                xm.optimizer_step(optimizer)
+                xm.mark_step()
+                scheduler.step()
+            else:
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                scaler.step(optimizer)
+                scaler.update()
+                scheduler.step()
             tr_loss += float(loss.item())
 
         metrics = evaluate(model, val_loader, legal_mask_table, device)
+        if use_tpu:
+            xm.mark_step()
         ep_s = time.time() - ep_t0
         metrics["epoch"] = epoch
         metrics["train_loss"] = round(tr_loss / max(1, len(train_loader)), 4)
@@ -560,16 +626,30 @@ def main():
         )
         if metrics["edit_f1"] > best_f1:
             best_f1 = metrics["edit_f1"]
-            torch.save(base_model.state_dict(), best_path)
+            if use_tpu:
+                xm.save(base_model.state_dict(), str(best_path))
+            else:
+                torch.save(base_model.state_dict(), best_path)
 
         elapsed_min = (time.time() - run_t0) / 60.0
         if args.max_train_minutes > 0 and elapsed_min >= args.max_train_minutes:
             print(f"Reached max_train_minutes={args.max_train_minutes:.1f}m at epoch {epoch}; stopping cleanly to export ONNX.", flush=True)
             break
 
-    # Reload best weights & export ONNX
-    base_model.load_state_dict(torch.load(best_path, map_location="cpu", weights_only=True))
-    export_onnx(base_model, args.out_dir, vocab_size, num_phon_cats)
+    # Reload best weights & export ONNX on CPU
+    base_model_cpu = ManipravaalifierNet(
+        vocab_size=vocab_size,
+        num_phon_cats=num_phon_cats,
+        num_edit_ops=num_edit_ops,
+        d_model=args.d_model,
+        n_layers=args.n_layers,
+        n_heads=args.n_heads,
+        d_ff=args.d_ff,
+        kernel_size=args.kernel_size,
+        dropout=args.dropout,
+    )
+    base_model_cpu.load_state_dict(torch.load(best_path, map_location="cpu", weights_only=True))
+    export_onnx(base_model_cpu, args.out_dir, vocab_size, num_phon_cats)
 
     config = {
         "architecture": "ConformerEditTagger",

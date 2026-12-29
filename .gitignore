@@ -1,11 +1,13 @@
 /target
 *.onnx
 *.onnx.data
+*.fst
 *.pt
 *.ckpt
 *.npz
 *.jsonl
 *.log
+/data/
 /work/
 /data_staged/
 __pycache__/

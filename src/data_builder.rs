@@ -696,14 +696,78 @@ pub fn build_datasets(cfg: &BuildDataConfig) -> Result<BuildStats, String> {
         }
     }
 
-    // Shuffle and cap oversized pools deterministically
     let mut rng = StdRng::seed_from_u64(cfg.seed);
+
+    // 5. Harvest dictionary-mined CRE-A native Tamil sentences + Madras Tamil Lexicon (mangled, clean) pairs
+    // + sampled MW/Apte Sanskrit dictionary headwords (gives broad Dharmaśāstra/Vedānta/literary Sanskrit coverage!)
+    let mut dict_pair_jobs: Vec<(String, String)> = Vec::new();
+    let data_dir = Path::new("data");
+    if let Ok(raw_crea) = fs::read_to_string(data_dir.join("crea_tamil_sents.txt")) {
+        let mut sents: Vec<String> = raw_crea
+            .lines()
+            .map(str::trim)
+            .filter(|s| s.chars().count() >= 20)
+            .map(String::from)
+            .collect();
+        sents.shuffle(&mut rng);
+        sents.truncate(4500);
+        pure_tam_train.extend(sents);
+    }
+    if let Ok(raw_pairs) = fs::read_to_string(data_dir.join("lexicon_skt_tam_pairs.tsv")) {
+        let mut pairs: Vec<(String, String)> = raw_pairs
+            .lines()
+            .filter_map(|l| {
+                let (m, c) = l.split_once('\t')?;
+                Some((m.trim().to_string(), c.trim().to_string()))
+            })
+            .collect();
+        pairs.shuffle(&mut rng);
+        // Pack 4–6 dictionary pairs per Maṇipravāḷa context sentence (2 epochs of shuffling)
+        for _ in 0..3 {
+            pairs.shuffle(&mut rng);
+            for chunk in pairs.chunks(5) {
+                let (pre, post) = SYNTH_TAMIL_FRAMES[rng.random_range(0..SYNTH_TAMIL_FRAMES.len())];
+                let m_body = chunk.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>().join(", ");
+                let c_body = chunk.iter().map(|(_, c)| c.as_str()).collect::<Vec<_>>().join(", ");
+                dict_pair_jobs.push((format!("{pre}{m_body}{post}"), format!("{pre}{c_body}{post}")));
+            }
+        }
+    }
+    // Sample diverse Sanskrit headwords from data/sanskrit.fst (MW + Apte + Sabdasagara + DCS)
+    // and pack them into Maṇipravāḷa hybrid chunks!
+    if let Ok(fst_bytes) = fs::read(data_dir.join("sanskrit.fst")) {
+        if let Ok(set) = fst::Set::new(fst_bytes) {
+            use fst::Streamer;
+            let mut all_skt: Vec<String> = Vec::new();
+            let mut stream = set.stream();
+            while let Some(k) = stream.next() {
+                if (5..=20).contains(&k.len()) {
+                    // Only take words containing non-trivial Sanskrit phonemes (voiced/asp/sibilant/vocalic r)
+                    if k.iter().any(|&b| {
+                        matches!(
+                            b,
+                            b'K' | b'G' | b'C' | b'J' | b'W' | b'Q' | b'T' | b'D' | b'P' | b'B' | b'S' | b'z' | b'f' | b'F'
+                        )
+                    }) {
+                        all_skt.push(crate::codec::decode_eslp(k));
+                    }
+                }
+            }
+            all_skt.shuffle(&mut rng);
+            all_skt.truncate(45_000);
+            for chunk in all_skt.chunks(7) {
+                pure_skt_train.push(chunk.join(" "));
+            }
+        }
+    }
+
+    // Shuffle and cap oversized pools deterministically
     silver_mp_train.shuffle(&mut rng);
     silver_mp_train.truncate(cfg.max_silver_chunks);
     pure_skt_train.shuffle(&mut rng);
-    pure_skt_train.truncate(cfg.max_sanskrit_chunks);
+    pure_skt_train.truncate(cfg.max_sanskrit_chunks + 6000);
     pure_tam_train.shuffle(&mut rng);
-    pure_tam_train.truncate(cfg.max_tamil_chunks);
+    pure_tam_train.truncate(cfg.max_tamil_chunks + 4500);
 
     eprintln!(
         "[build-data] Harvested chunks: gold_mp_train={}, gold_mp_val={}, 2script_train={}, 2script_val={}, silver_mp={}, pure_skt={}, pure_tam_train={}, pure_tam_val={}",
@@ -723,9 +787,13 @@ pub fn build_datasets(cfg: &BuildDataConfig) -> Result<BuildStats, String> {
         TwoScript { src: &'static str, text: String, heavy: bool, preserve_alv: bool },
         PureSkt { src: &'static str, text: String, make_hybrid: bool, profile: DegradeProfile },
         PureTamil { src: &'static str, text: String, preserve_alv: bool },
+        DirectPair { src: &'static str, mangled: String, clean: String },
     }
 
     let mut train_jobs: Vec<RawJob> = Vec::new();
+    for (m, c) in dict_pair_jobs {
+        train_jobs.push(RawJob::DirectPair { src: "madras_dict_pairs", mangled: m, clean: c });
+    }
 
     // Gold clean Maṇipravāḷa: 4 diverse profiles + identity (idempotency!)
     for c in gold_mp_train {
@@ -834,6 +902,9 @@ pub fn build_datasets(cfg: &BuildDataConfig) -> Result<BuildStats, String> {
                     roundtrip_through_deficient_tamil(text, false, false)
                 };
                 make_example(src, &tam, &tam, max_eslp, Some(0))
+            }
+            RawJob::DirectPair { src, mangled, clean } => {
+                make_example(src, mangled, clean, max_eslp, None)
             }
         }
     };

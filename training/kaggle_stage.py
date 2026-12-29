@@ -69,9 +69,19 @@ def push_dataset(ds_dir: Path):
     raise TimeoutError(f"Dataset {DATASET_SLUG} did not reach ready state")
 
 
-def stage_kernel(repo: Path, epochs: int, batch_size: int, max_train_minutes: float) -> Path:
+def stage_kernel(repo: Path, epochs: int, batch_size: int, max_train_minutes: float, use_tpu: bool = False) -> Path:
     k_dir = repo / "work" / "kaggle_kernel"
     k_dir.mkdir(parents=True, exist_ok=True)
+    tpu_flag = '"--tpu",' if use_tpu else ""
+    d_model = 288 if use_tpu else 256
+    d_ff = 1152 if use_tpu else 1024
+    n_layers = 10 if use_tpu else 8
+
+    tpu_pip = (
+        'subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "torch==2.9.0", "torch_xla==2.9.0", "libtpu==0.0.21.1"])\n'
+        if use_tpu
+        else ""
+    )
 
     script = f'''#!/usr/bin/env python3
 import os, subprocess, sys
@@ -79,6 +89,7 @@ from pathlib import Path
 
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "onnx", "onnxruntime", "onnxscript"])
+{tpu_pip}
 
 data_dir = Path("/kaggle/input/manipravaalifier-slp1-data")
 if not data_dir.is_dir():
@@ -96,12 +107,13 @@ cmd = [
     "--out-dir", str(out_dir),
     "--epochs", "{epochs}",
     "--batch-size", "{batch_size}",
-    "--d-model", "256",
-    "--n-layers", "8",
+    "--d-model", "{d_model}",
+    "--n-layers", "{n_layers}",
     "--n-heads", "8",
-    "--d-ff", "1024",
+    "--d-ff", "{d_ff}",
     "--lr", "8e-4",
     "--max-train-minutes", "{max_train_minutes}",
+    {tpu_flag}
 ]
 print("Running:", " ".join(cmd), flush=True)
 subprocess.check_call(cmd)
@@ -119,8 +131,8 @@ print("Final /kaggle/working contents:", [(p.name, round(p.stat().st_size/1e6, 2
         "language": "python",
         "kernel_type": "script",
         "is_private": True,
-        "enable_gpu": True,
-        "enable_tpu": False,
+        "enable_gpu": (not use_tpu),
+        "enable_tpu": use_tpu,
         "enable_internet": True,
         "dataset_sources": [DATASET_SLUG],
         "competition_sources": [],
@@ -136,9 +148,10 @@ def main():
     ap.add_argument("--push-kernel-only", action="store_true")
     ap.add_argument("--pull", action="store_true")
     ap.add_argument("--wait-and-pull", action="store_true")
-    ap.add_argument("--epochs", type=int, default=18)
-    ap.add_argument("--batch-size", type=int, default=64)
-    ap.add_argument("--max-train-minutes", type=float, default=14.0)
+    ap.add_argument("--tpu", action="store_true")
+    ap.add_argument("--epochs", type=int, default=16)
+    ap.add_argument("--batch-size", type=int, default=128)
+    ap.add_argument("--max-train-minutes", type=float, default=45.0)
     args = ap.parse_args()
 
     repo = Path(__file__).resolve().parent.parent
@@ -146,16 +159,16 @@ def main():
     if args.push:
         ds_dir = stage_dataset(repo)
         push_dataset(ds_dir)
-        k_dir = stage_kernel(repo, args.epochs, args.batch_size, args.max_train_minutes)
+        k_dir = stage_kernel(repo, args.epochs, args.batch_size, args.max_train_minutes, use_tpu=args.tpu)
         res = run_cmd([KAGGLE_BIN, "kernels", "push", "-p", str(k_dir)])
         print(res.stdout, res.stderr, flush=True)
     elif args.push_kernel_only:
-        k_dir = stage_kernel(repo, args.epochs, args.batch_size, args.max_train_minutes)
+        k_dir = stage_kernel(repo, args.epochs, args.batch_size, args.max_train_minutes, use_tpu=args.tpu)
         res = run_cmd([KAGGLE_BIN, "kernels", "push", "-p", str(k_dir)])
         print(res.stdout, res.stderr, flush=True)
 
     if args.wait_and_pull:
-        for i in range(60):
+        for i in range(120):
             st = run_cmd([KAGGLE_BIN, "kernels", "status", KERNEL_SLUG], check=False)
             out = (st.stdout + st.stderr).strip()
             print(f"[{i+1}] {out}", flush=True)
@@ -164,7 +177,6 @@ def main():
                 args.pull = True
                 break
             if "error" in low or "cancel" in low or "fail" in low:
-                # Still pull logs for diagnosis
                 args.pull = True
                 break
             time.sleep(30)

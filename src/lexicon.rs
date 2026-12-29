@@ -208,22 +208,25 @@ const TAMIL_SUFFIXES_ESLP: &[&str] = &[
 ];
 
 enum FstIndex {
-    Map(Map<Vec<u8>>),
-    Set(Set<Vec<u8>>),
+    /// Extended-SLP1 `fst::Set` (our compiled `sanskrit.fst` / `tamil_native.fst`).
+    EslpSet(Set<Vec<u8>>),
+    /// Legacy Harvard-Kyoto `fst::Map` (`doc_curation` `padas.fst`, `nominal-stems.fst`, ...).
+    HkMap(Map<Vec<u8>>),
 }
 
 impl FstIndex {
     #[inline]
-    fn contains(&self, key: &[u8]) -> bool {
+    fn contains_eslp(&self, eslp: &[u8]) -> bool {
         match self {
-            FstIndex::Map(m) => m.contains_key(key),
-            FstIndex::Set(s) => s.contains(key),
+            FstIndex::EslpSet(s) => s.contains(eslp),
+            FstIndex::HkMap(m) => eslp_to_hk(eslp).is_some_and(|hk| m.contains_key(&hk)),
         }
     }
 }
 
 pub struct SanskritLexicon {
-    indices: Vec<FstIndex>,
+    sanskrit: Vec<FstIndex>,
+    tamil_native: Option<Set<Vec<u8>>>,
 }
 
 fn eslp_to_hk(slp1: &[u8]) -> Option<Vec<u8>> {
@@ -266,36 +269,57 @@ fn eslp_to_hk(slp1: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl SanskritLexicon {
-    /// Load FST files (`fst::Map` or `fst::Set`) from `dir` (looks for `padas.fst`,
-    /// `nominal-stems.fst`, `dcs-stems.fst`, `verb-stems.fst`, `avyayas.fst`).
+    /// Load dual Extended-SLP1 FSTs (`sanskrit.fst`, `tamil_native.fst`) and/or legacy
+    /// `doc_curation` Harvard-Kyoto FST maps from `dir`.
     pub fn load_from_dir(dir: &Path) -> Option<Self> {
-        let mut indices = Vec::new();
-        for name in [
-            "padas.fst",
-            "nominal-stems.fst",
-            "dcs-stems.fst",
-            "verb-stems.fst",
-            "avyayas.fst",
-        ] {
-            let p = dir.join(name);
-            if p.is_file() {
-                if let Ok(bytes) = fs::read(&p) {
-                    if let Ok(map) = Map::new(bytes.clone()) {
-                        indices.push(FstIndex::Map(map));
-                    } else if let Ok(set) = Set::new(bytes) {
-                        indices.push(FstIndex::Set(set));
+        let mut sanskrit = Vec::new();
+        let mut tamil_native = None;
+
+        let skt_fst = dir.join("sanskrit.fst");
+        if skt_fst.is_file() {
+            if let Ok(bytes) = fs::read(&skt_fst) {
+                if let Ok(set) = Set::new(bytes) {
+                    sanskrit.push(FstIndex::EslpSet(set));
+                }
+            }
+        }
+        let tam_fst = dir.join("tamil_native.fst");
+        if tam_fst.is_file() {
+            if let Ok(bytes) = fs::read(&tam_fst) {
+                if let Ok(set) = Set::new(bytes) {
+                    tamil_native = Some(set);
+                }
+            }
+        }
+        if sanskrit.is_empty() {
+            for name in [
+                "padas.fst",
+                "nominal-stems.fst",
+                "dcs-stems.fst",
+                "verb-stems.fst",
+                "avyayas.fst",
+            ] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    if let Ok(bytes) = fs::read(&p) {
+                        if let Ok(map) = Map::new(bytes) {
+                            sanskrit.push(FstIndex::HkMap(map));
+                        }
                     }
                 }
             }
         }
-        if indices.is_empty() {
+        if sanskrit.is_empty() && tamil_native.is_none() {
             None
         } else {
-            Some(Self { indices })
+            Some(Self {
+                sanskrit,
+                tamil_native,
+            })
         }
     }
 
-    /// Auto-discover Sanskrit FST lexicon directory from env or standard local checkouts.
+    /// Auto-discover lexicon directory (prefers compiled `data/sanskrit.fst` + `data/tamil_native.fst`).
     pub fn auto_discover() -> Option<Self> {
         if let Ok(d) = std::env::var("MANIPRAVAALIFIER_LEXICON_DIR") {
             if !d.is_empty() {
@@ -305,8 +329,10 @@ impl SanskritLexicon {
             }
         }
         let mut cands: Vec<PathBuf> = vec![
-            PathBuf::from("data/vocabulary"),
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/vocabulary"),
+            PathBuf::from("data"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"),
+            PathBuf::from("models"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models"),
         ];
         if let Ok(home) = std::env::var("HOME") {
             cands.push(
@@ -324,24 +350,70 @@ impl SanskritLexicon {
         None
     }
 
-    /// Exact lookup of an Extended-SLP1 token across all loaded Sanskrit FSTs (stored in Harvard-Kyoto).
+    /// Exact lookup of an Extended-SLP1 token across loaded Sanskrit FSTs.
     #[inline]
     pub fn contains_slp1(&self, slp1: &[u8]) -> bool {
         if slp1.len() < 2 {
             return false;
         }
-        let Some(hk) = eslp_to_hk(slp1) else {
+        self.sanskrit.iter().any(|s| s.contains_eslp(slp1))
+    }
+
+    /// Check whether an Extended-SLP1 token (or its stem before Tamil inflectional suffixes)
+    /// is an attested native Tamil word in `tamil_native.fst`.
+    pub fn is_native_tamil(&self, eslp: &[u8]) -> bool {
+        let Some(ref tam) = self.tamil_native else {
             return false;
         };
-        self.indices.iter().any(|s| s.contains(&hk))
+        if eslp.len() < 3 {
+            return false;
+        }
+        if tam.contains(eslp) {
+            return true;
+        }
+        // Check stem after stripping common Tamil suffixes (`गळ्`, `त्तै`, `त्तिल्`, `आल्`, `उक्कु`, `उम्`, `दै`, etc.)
+        for suf in TAMIL_SUFFIXES_ESLP {
+            let sb = suf.as_bytes();
+            if eslp.len() > sb.len() + 2 && eslp.ends_with(sb) {
+                let stem = &eslp[..eslp.len() - sb.len()];
+                if tam.contains(stem) {
+                    return true;
+                }
+            }
+        }
+        // Handle Tamil case/verbal endings on native stems (e.g. `मुदलियदै`, `कडमैगळ्`, `पडुगिण्ड्रन`)
+        for extra_suf in [
+            b"dE".as_slice(),
+            b"dAl",
+            b"dAle",
+            b"du",
+            b"da",
+            b"gaLE",
+            b"gaL",
+            b"gaLukku",
+            b"gaLil",
+            b"gaLAl",
+            b"kkaL",
+            b"yE",
+            b"yil",
+            b"yAl",
+        ] {
+            if eslp.len() > extra_suf.len() + 2 && eslp.ends_with(extra_suf) {
+                let stem = &eslp[..eslp.len() - extra_suf.len()];
+                if tam.contains(stem) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Score how strongly a candidate Extended-SLP1 word is attested as a Sanskrit word
     /// (either whole word, stem + Tamil suffix, or 2-part Sanskrit compound + optional Tamil suffix).
     /// Returns a small calibrated bonus in `[0.0, 2.5]` (log-prob scale).
     pub fn sanskrit_attestation_bonus(&self, eslp: &[u8]) -> f32 {
-        // Contains Tamil-exclusive phonemes in root? Check after stripping suffix only
-        if self.contains_slp1(eslp) {
+        // Exact match or Sanskrit visarga-o sandhi (`-o` -> `-aH`, e.g. अथातो -> अथातः, धर्मो -> धर्मः)
+        if self.contains_slp1_or_o_sandhi(eslp) {
             return 2.2;
         }
         // Check Sanskrit stem after stripping common Maṇipravāḷa Tamil suffixes
@@ -353,37 +425,65 @@ impl SanskritLexicon {
                     return 1.8;
                 }
                 // Handle Tamil `-ै` (`E`) adaptation of Sanskrit `-आ` (`A`) feminines (`विधवै` -> `विधवा`)
-                if stem.ends_with(b"E") {
+                if stem.ends_with(b"E") && stem.len() >= 4 {
                     let mut alt = stem.to_vec();
                     *alt.last_mut().unwrap() = b'A';
-                    if self.check_stem_or_compound(&alt) {
-                        return 1.6;
+                    if self.contains_slp1(&alt) {
+                        return 1.7;
                     }
                 }
                 // Handle final `a` dropped before vowel-initial Tamil suffix (`अर्त्तम` -> `अर्थ` + `म`)
-                let mut with_a = stem.to_vec();
-                with_a.push(b'a');
-                if self.check_stem_or_compound(&with_a) {
-                    return 1.5;
+                if stem.len() >= 4 {
+                    let mut with_a = stem.to_vec();
+                    with_a.push(b'a');
+                    if self.contains_slp1(&with_a) {
+                        return 1.5;
+                    }
                 }
             }
         }
-        // Check 2-part Sanskrit compound directly (e.g. `veda` + `arTa`)
-        if eslp.len() >= 6 && self.check_two_part_compound(eslp) {
+        // Also check 2-part Sanskrit compound directly (strict >=4+4 or >=8 total so 3+3 MW root stubs never collide!)
+        if eslp.len() >= 8 && self.check_two_part_compound(eslp) {
             return 1.4;
+        }
+        // Also check Tamil `-ै` (`E`) feminine adaptation directly (`विधवै` -> `विधवा`)
+        if eslp.ends_with(b"E") && eslp.len() >= 4 {
+            let mut alt = eslp.to_vec();
+            *alt.last_mut().unwrap() = b'A';
+            if self.contains_slp1(&alt) {
+                return 1.8;
+            }
         }
         0.0
     }
 
+    fn contains_slp1_or_o_sandhi(&self, eslp: &[u8]) -> bool {
+        if self.contains_slp1(eslp) {
+            return true;
+        }
+        if eslp.ends_with(b"o") && eslp.len() >= 4 {
+            let mut alt = eslp[..eslp.len() - 1].to_vec();
+            alt.extend_from_slice(b"aH");
+            if self.contains_slp1(&alt) {
+                return true;
+            }
+            // Also check savarna-dirgha compound + visarga-o (e.g. `aTAto` = `aTa` + `ataH`)
+            if alt.len() >= 6 && self.check_two_part_compound(&alt) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn check_stem_or_compound(&self, stem: &[u8]) -> bool {
-        if self.contains_slp1(stem) {
+        if self.contains_slp1_or_o_sandhi(stem) {
             return true;
         }
         // Final anusvāra / m normalization
         if stem.ends_with(b"m") && stem.len() >= 4 && self.contains_slp1(&stem[..stem.len() - 1]) {
             return true;
         }
-        if stem.len() >= 6 && self.check_two_part_compound(stem) {
+        if stem.len() >= 8 && self.check_two_part_compound(stem) {
             return true;
         }
         false
@@ -391,7 +491,10 @@ impl SanskritLexicon {
 
     fn check_two_part_compound(&self, s: &[u8]) -> bool {
         let n = s.len();
-        for split in 3..=(n.saturating_sub(3)) {
+        if n < 8 {
+            return false;
+        }
+        for split in 4..=(n - 4) {
             if self.contains_slp1(&s[..split]) && self.contains_slp1(&s[split..]) {
                 return true;
             }
@@ -419,17 +522,15 @@ impl SanskritLexicon {
         let has_tam_excl = word_eslp
             .iter()
             .any(|&b| matches!(b, b'V' | b'Z' | b'$' | b'@' | b'#'));
+        let input_is_native_tamil = self.is_native_tamil(word_eslp);
 
-        // If the neural 1-best already has an edit (i.e. neural knows it's Sanskrit)
-        // yet is NOT attested in the Sanskrit FST, widen the uncertainty search threshold
-        // so FST can rescue single-character slips like अधातो->अथातो, स्वयम्बुवा->स्वयम्भुवा, पापिष्टन्->पापिष्ठन्.
-        let eff_thresh = if !orig_all_keep && base_bonus == 0.0 {
-            uncertainty_threshold.max(0.992)
-        } else {
-            uncertainty_threshold
-        };
+        // Dual-dictionary OOV rescue mode:
+        // When the neural 1-best is NOT attested in `sanskrit.fst` AND input is NOT a native Tamil word,
+        // inspect the 5 least-confident positions regardless of threshold so `sanskrit.fst` (MW+Apte+DCS)
+        // can rescue overconfident single-char slips (e.g. अधातो->अथातो, स्वयम्बुवा->स्वयम्भुवा,
+        // पापिष्टन्->पापिष्ठन्, विदवै->विधवै, च्मसान->श्मशान, पुभुक्षु->बुभुक्षु, समस्कृत->संस्कृत).
+        let oov_rescue = !input_is_native_tamil && base_bonus == 0.0;
 
-        // Find positions where the top-1 neural probability is uncertain (< eff_thresh)
         let mut uncertain_positions: Vec<(usize, Vec<(u16, f32)>)> = Vec::new();
         for i in 0..n {
             let mask = legal_ops_mask(word_eslp[i]);
@@ -440,14 +541,16 @@ impl SanskritLexicon {
             cands.sort_by(|a, b| b.1.total_cmp(&a.1));
             if cands.len() >= 2 {
                 let top1_p = cands[0].1.exp();
-                if top1_p < eff_thresh {
+                if oov_rescue || top1_p < uncertainty_threshold {
                     cands.truncate(3);
                     uncertain_positions.push((i, cands));
                 }
             }
         }
 
-        if uncertain_positions.is_empty() {
+        if uncertain_positions.is_empty()
+            && !(input_is_native_tamil && !orig_all_keep && base_bonus == 0.0)
+        {
             return base_ops.to_vec();
         }
         // Cap beam branching to the 5 most uncertain positions
@@ -456,7 +559,7 @@ impl SanskritLexicon {
             uncertain_positions.truncate(5);
         }
 
-        // Beam search over the uncertain positions (max 32 candidates)
+        // Beam search over the uncertain positions (max 48 candidates)
         let mut beam: Vec<(Vec<u16>, f32)> = vec![(base_ops.to_vec(), 0.0)];
         for (pos, cands) in &uncertain_positions {
             let mut next_beam: Vec<(Vec<u16>, f32)> = Vec::new();
@@ -469,26 +572,62 @@ impl SanskritLexicon {
                 }
             }
             next_beam.sort_by(|a, b| b.1.total_cmp(&a.1));
-            next_beam.truncate(32);
+            next_beam.truncate(48);
             beam = next_beam;
         }
 
-        // Score each candidate = neural_delta_logp + calibrated FST bonus
+        // Always include all-KEEP in beam if input is an attested native Tamil word!
+        let all_keep_ops = vec![OP_KEEP; n];
+        if input_is_native_tamil && !beam.iter().any(|(o, _)| o == &all_keep_ops) {
+            let mut keep_delta = 0.0f32;
+            for i in 0..n {
+                if base_ops[i] != OP_KEEP {
+                    keep_delta +=
+                        word_log_probs[i][OP_KEEP as usize] - word_log_probs[i][base_ops[i] as usize];
+                }
+            }
+            beam.push((all_keep_ops, keep_delta));
+        }
+
+        // Check whether ANY edited candidate in the beam is attested in Sanskrit FST
+        let any_edit_attested_skt = beam.iter().any(|(ops, _)| {
+            !ops.iter().all(|&o| o == OP_KEEP)
+                && self.sanskrit_attestation_bonus(&apply_ops(word_eslp, ops)) > 0.0
+        });
+
         let mut best_ops = base_ops.to_vec();
         let mut best_total = f32::NEG_INFINITY;
         for (ops, neural_delta) in beam {
             let cand_eslp = apply_ops(word_eslp, &ops);
-            let bonus = self.sanskrit_attestation_bonus(&cand_eslp);
-            let tam_guard = if orig_all_keep && ops.iter().any(|&o| o != OP_KEEP) {
-                if has_tam_excl {
-                    -2.0
+            let is_keep = ops.iter().all(|&o| o == OP_KEEP);
+            let raw_skt_bonus = self.sanskrit_attestation_bonus(&cand_eslp);
+            // Scale Sanskrit bonus slightly higher in OOV rescue mode so attested Sanskrit words beat OOV typos
+            let skt_bonus = if oov_rescue {
+                raw_skt_bonus * 2.2
+            } else {
+                raw_skt_bonus
+            };
+            let tam_keep_bonus = if is_keep && input_is_native_tamil {
+                if !any_edit_attested_skt {
+                    // Input is an attested native Tamil word and NO edit produces a valid Sanskrit word!
+                    // Hard-protect native Tamil words (कडमैगळ्, कडैसि, मुदलियदै) against OOV chimeras.
+                    12.0
                 } else {
-                    -1.2
+                    0.4
                 }
             } else {
                 0.0
             };
-            let total = neural_delta + bonus + tam_guard;
+            let tam_guard = if orig_all_keep && !is_keep {
+                if has_tam_excl {
+                    -2.5
+                } else {
+                    -1.4
+                }
+            } else {
+                0.0
+            };
+            let total = neural_delta + skt_bonus + tam_keep_bonus + tam_guard;
             if total > best_total {
                 best_total = total;
                 best_ops = ops;

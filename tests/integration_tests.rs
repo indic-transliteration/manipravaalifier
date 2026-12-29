@@ -116,6 +116,8 @@ fn test_lexicon_hybrid_sanskrit_stem_scoring() {
         b_good > b_chimera,
         "FST should score valid Sanskrit+Tamil hybrid `भागत्तै` ({b_good}) above chimera `बागत्तै` ({b_chimera})"
     );
+    assert!(lex.is_native_tamil(&encode_devanagari("कडमैगळ्").eslp));
+    assert!(lex.is_native_tamil(&encode_devanagari("कडैसि").eslp));
     assert!(is_phonetically_compatible("पागत्तै", "भागत्तै"));
 }
 

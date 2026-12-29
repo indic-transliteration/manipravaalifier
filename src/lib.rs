@@ -8,6 +8,7 @@
 pub mod codec;
 pub mod data_builder;
 pub mod degrade;
+pub mod dict_builder;
 pub mod eval;
 pub mod lexicon;
 pub mod llm_backend;

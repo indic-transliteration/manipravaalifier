@@ -332,14 +332,15 @@ pub fn neural_manipravaalify(
                         .iter()
                         .any(|&b| matches!(b, b'V' | b'Z' | b'$' | b'@' | b'#'));
 
-                    // Optional FST beam reranking
+                    // Optional dual-dictionary FST beam reranking
                     if cfg.use_lexicon_rerank {
                         if let Some(lex) = lexicon {
                             let max_skt = skt_probs[w_start..w_end]
                                 .iter()
                                 .copied()
                                 .fold(0.0f32, f32::max);
-                            if max_skt >= cfg.min_sanskrit_prob {
+                            let has_any_edit = ops[w_start..w_end].iter().any(|&o| o != OP_KEEP);
+                            if max_skt >= cfg.min_sanskrit_prob || has_any_edit || !lex.is_native_tamil(word_slice) {
                                 let reranked = lex.rerank_word_ops(
                                     word_slice,
                                     &log_probs[w_start..w_end],

@@ -44,17 +44,25 @@ Evaluated on `eval/gold_benchmark.toml` (**34 real hand-verified passages** from
 
 | Engine | CER ↓ | WER ↓ | Word Edit Prec ↑ | Word Edit Rec ↑ | Word Edit F1 ↑ | Pure Tamil FP ↓ | CPU Speed |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| No-op (raw `transliterate_tamil`) | `6.39%` | `37.27%` | `100.00%` | `0.00%` | `0.00%` | `0 / 56` | `0.11 ms` |
-| Legacy `sanscript::tamil::manipravaalify` (`manual.tsv`, 365 rules) | `4.97%` | `29.81%` | `87.80%` | `20.00%` | `32.58%` | `0 / 56` | `0.80 ms` |
-| **`manipravaalifier` Neural ONNX (raw, 8-layer Conformer, 12.2M params)** | **`1.63%`** | **`13.04%`** | `75.15%` | `68.89%` | `71.88%` | **`0 / 56`** | `45.0 ms` |
-| **`manipravaalifier` Neural ONNX + FST Lexicon Reranker** | **`1.42%`** | **`10.77%`** | **`80.84%`** | **`75.00%`** | **`77.81%`** | **`0 / 56`** | **`41.7 ms`** |
+| No-op (raw `transliterate_tamil`) | `6.39%` | `37.27%` | `100.00%` | `0.00%` | `0.00%` | `0 / 56` | `0.10 ms` |
+| Legacy `sanscript::tamil::manipravaalify` (`manual.tsv`, 365 rules) | `4.97%` | `29.81%` | `87.80%` | `20.00%` | `32.58%` | `0 / 56` | `0.75 ms` |
+| **`manipravaalifier` Neural ONNX (raw, 8-layer Conformer, 12.2M params)** | **`1.63%`** | **`13.04%`** | `75.15%` | `68.89%` | `71.88%` | **`0 / 56`** | `54.8 ms` |
+| **`manipravaalifier` Neural ONNX + Dual Sanskrit/Tamil FST Reranker** | **`1.32%`** | **`10.14%`** | **`83.03%`** | **`76.11%`** | **`79.42%`** | **`0 / 56`** | **`51.0 ms`** |
 
-- **Held-out *Rahasyatraya-sāra* validation (`3,142` sequences across 5 unseen chapters):** **`93.77%`** character-edit F1 (`91.91%` precision, `95.70%` recall, `0.10%` Tamil char FPR) after just 3 epochs (~15 min on Kaggle `2×T4`).
-- **Model artifacts:**
-  - FP32 ONNX: `models/manipravaalifier_slp1.onnx` (+ `.onnx.data`, `49.3 MB` total)
-  - INT8 ONNX: `models/manipravaalifier_slp1_int8.onnx` (`13.0 MB` single file)
+By category (Neural ONNX + Dual FST):
+- **Pure Tamil preservation (`pure_tamil`):** `0.00% CER`, `0.00% WER`, **`100.0%` exact match (`0 / 56` false positives)**
+- **Contextual minimal pairs (`contextual`):** `1.07% CER`, `91.30%` prec / `84.00%` rec / **`87.50%` F1**
+- **Unseen *Strī-dharma-paddhati* (`sdp_real`, `ण्ड्र/ट्र` style):** `1.61% CER`, `86.27%` prec / `73.33%` rec / **`79.28%` F1**
+- **Unseen *Śrī-vacana-bhūṣaṇam* (`svb_real`):** `1.27% CER`, `78.31%` prec / `75.58%` rec / **`76.92%` F1**
+
+- **Held-out *Rahasyatraya-sāra* validation (`3,142` sequences across 5 unseen chapters):** **`93.77%`** character-edit F1 (`91.91%` precision, `95.70%` recall, `0.10%` Tamil char FPR).
+- **Published Hugging Face Model & Dictionaries:** [`sanskrit-coders/manipravaalifier-slp1`](https://huggingface.co/sanskrit-coders/manipravaalifier-slp1)
+  - FP32 ONNX: `models/manipravaalifier_slp1.onnx` (+ `.onnx.data`, `49.3 MB`)
+  - INT8 ONNX: `models/manipravaalifier_slp1_int8.onnx` (`13.0 MB`)
+  - Dual Extended-SLP1 FSTs (`manipravaalifier build-dicts` or `download-model`):
+    - `data/sanskrit.fst` (`648,251` entries, `2.5 MB` — Monier-Williams, Apte, Śabdasāgara, `doc_curation` padas/stems)
+    - `data/tamil_native.fst` (`168,555` entries, `965 KB` — Madras University Tamil Lexicon, CRE-A, *Nālāyira Divya Prabandham*)
   - Kaggle Dataset / Training Kernel: `vishvasvasuki/manipravaalifier-slp1-data` · `vishvasvasuki/manipravaalifier-slp1-conformer-train`
-  - Metadata & reports tracked in git: `models/config.json`, `models/train_report.json`, `eval/eval_report.json` (`*.onnx*` git-ignored).
 
 ### Real-World Examples (Unseen *Śrī-vacana-bhūṣaṇam* & *Strī-dharma-paddhati*)
 
