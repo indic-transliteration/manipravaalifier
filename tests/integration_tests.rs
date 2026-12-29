@@ -40,7 +40,7 @@ fn test_gold_benchmark_suite_loads_and_is_phonetically_consistent() {
 
 #[test]
 fn test_tamil_exclusive_chars_are_strictly_keep_only() {
-    for ch in [b'@', b'#', b'$'] {
+    for ch in *b"@#$" {
         let mask = legal_ops_mask(ch);
         assert!(mask[OP_KEEP as usize]);
         assert_eq!(
