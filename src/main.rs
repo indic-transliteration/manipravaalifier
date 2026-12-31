@@ -152,6 +152,27 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Scan a Markdown directory and rank Tamil-mangled Maṇipravāḷa files by mangle density.
+    ScanMangled {
+        /// Root directory to scan.
+        #[arg(long)]
+        path: PathBuf,
+        /// Minimum Tamil-extension character count (`ऩ ऱ ऴ ऎ ऒ`) required (default: 20).
+        #[arg(long, default_value_t = 20)]
+        min_tamil_chars: usize,
+        /// Minimum mangled-Sanskrit pattern hits required (default: 5).
+        #[arg(long, default_value_t = 5)]
+        min_mangle_hits: usize,
+        /// Maximum rows to display (default: 50; 0 = unlimited).
+        #[arg(long, default_value_t = 50)]
+        top: usize,
+        /// Comma-separated relative-path substrings to skip (e.g. `4k-divya-prabandha/,_en.md`).
+        #[arg(long, default_value = "_en.md,_hi.md,_te.md,_kn.md,_ml.md,/en/,/hi/,/te/")]
+        exclude: String,
+        /// Emit JSON array instead of text table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Evaluate engines (no-op, legacy manual.tsv, neural ONNX, neural+FST, optional LLM) on a TOML benchmark.
     Eval {
         #[arg(long, default_value = "eval/gold_benchmark.toml")]
@@ -502,6 +523,41 @@ fn main() {
             }
             res_err
         }
+        Cmd::ScanMangled {
+            path,
+            min_tamil_chars,
+            min_mangle_hits,
+            top,
+            exclude,
+            json,
+        } => {
+            let ex_pats: Vec<String> = exclude
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut hits = scan_mangled_dir(&path, min_tamil_chars, min_mangle_hits, &ex_pats);
+            let total_found = hits.len();
+            if top > 0 && hits.len() > top {
+                hits.truncate(top);
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits).unwrap());
+            } else {
+                println!(
+                    "Found {total_found} Tamil-mangled Maṇipravāḷa files in {} (showing {}):",
+                    path.display(),
+                    hits.len()
+                );
+                for h in &hits {
+                    println!(
+                        "  mangle={:5}  tam={:6}  chars={:7}  {}",
+                        h.mangle_hits, h.tamil_chars, h.chars, h.rel_path
+                    );
+                }
+            }
+            Ok(())
+        }
         Cmd::Eval {
             suite,
             model_dir,
@@ -701,9 +757,120 @@ fn should_skip_batch_relpath(
         .any(|p| rel.starts_with(p.as_str()) || fname.starts_with(p.as_str()) || wrapped.contains(p.as_str()))
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+struct MangledScanHit {
+    rel_path: String,
+    mangle_hits: usize,
+    tamil_chars: usize,
+    chars: usize,
+}
+
+const MANGLE_MARKERS: &[&str] = &[
+    "र्त्त",
+    "प्रह्म",
+    "स्म्रु",
+    "अर्त्त",
+    "उबाय",
+    "प्रदिबाद",
+    "अदिगार",
+    "व्याक्यान",
+    "तर्म",
+    "क्रुत",
+    "प्रगरण",
+    "सिद्द",
+    "निरूब",
+    "लोगासार्य",
+    "सम्ब्रदाय",
+    "बगव",
+    "मत्यम",
+    "अवदारिगै",
+    "ञाऩ",
+    "क्रुष्ण",
+    "स्वरूब",
+    "उबोत्काद",
+];
+
+fn count_mangle_metrics(text: &str) -> (usize, usize) {
+    let tam_chars = text
+        .chars()
+        .filter(|&c| matches!(c, 'ऩ' | 'ऱ' | 'ऴ' | 'ऎ' | 'ऒ' | 'ॆ' | 'ॊ'))
+        .count();
+    let mangle_hits: usize = MANGLE_MARKERS
+        .iter()
+        .map(|pat| text.matches(pat).count())
+        .sum();
+    (tam_chars, mangle_hits)
+}
+
+fn scan_mangled_dir(
+    root: &Path,
+    min_tamil_chars: usize,
+    min_mangle_hits: usize,
+    exclude_patterns: &[String],
+) -> Vec<MangledScanHit> {
+    let mut hits = Vec::new();
+    for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let p = entry.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("md") {
+            continue;
+        }
+        if p.file_name().and_then(|s| s.to_str()) == Some("_index.md") {
+            continue;
+        }
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let wrapped = format!("/{rel}");
+        if exclude_patterns
+            .iter()
+            .any(|pat| rel.contains(pat.as_str()) || wrapped.contains(pat.as_str()))
+        {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(p) else {
+            continue;
+        };
+        let chars = raw.chars().count();
+        if chars < 300 {
+            continue;
+        }
+        let (tamil_chars, mangle_hits) = count_mangle_metrics(&raw);
+        if tamil_chars >= min_tamil_chars && mangle_hits >= min_mangle_hits {
+            hits.push(MangledScanHit {
+                rel_path: rel,
+                mangle_hits,
+                tamil_chars,
+                chars,
+            });
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.mangle_hits
+            .cmp(&a.mangle_hits)
+            .then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
+    hits
+}
+
 #[cfg(test)]
 mod tests {
-    use super::should_skip_batch_relpath;
+    use super::{count_mangle_metrics, should_skip_batch_relpath};
+
+    #[test]
+    fn test_count_mangle_metrics() {
+        let mangled = "प्रदम रहस्यमाऩ तिरुमन्दिरत्तिऩुडैय अर्त्तत्तै अरुळिच्चॆय्द अनन्दरम् मत्यम पदत्तालुम् प्रदिबादिक्कप्पट्ट उबायोबेयङ्गळ्";
+        let (tam, mh) = count_mangle_metrics(mangled);
+        assert!(tam >= 3, "expected Tamil extension chars, got {tam}");
+        assert!(mh >= 4, "expected mangle hits, got {mh}");
+        let clean = "वेदार्थमऱुदियिडुवदु स्मृतीतिहासपुराणङ्गळाले।";
+        let (_, mh_clean) = count_mangle_metrics(clean);
+        assert_eq!(mh_clean, 0);
+    }
 
     #[test]
     fn test_batch_dir_exclusion_rules() {

@@ -112,6 +112,9 @@ cargo run --release -- batch-dir --path /path/to/corpus --threads 2
 # Restore only matching <details><summary>...</summary> blocks across a Hugo directory
 cargo run --release -- process-details --path /path/to/sarva-prastutiH --keys "मूलम्,सौम्य-जामाता" --threads 2
 
+# Scan a Hugo repo and rank Tamil-mangled Maṇipravāḷa files by mangle density
+cargo run --release -- scan-mangled --path /path/to/repo/content --top 30
+
 # Run the gold benchmark evaluation suite
 cargo run --release -- eval --suite eval/gold_benchmark.toml
 
