@@ -6,7 +6,6 @@ authors = ["Sanskrit programmers <sanskrit-programmers@googlegroups.com>"]
 description = "Neural + phonetic-constrained Maṇipravāḷifier: restores Sanskrit forms mangled by deficient Tamil script transliteration while preserving Tamil untouched."
 license = "MIT"
 repository = "https://github.com/indic-transliteration/manipravaalifier"
-homepage = "https://github.com/indic-transliteration/manipravaalifier"
 readme = "README.md"
 keywords = ["sanskrit", "tamil", "manipravala", "transliteration", "onnx"]
 categories = ["text-processing"]
