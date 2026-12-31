@@ -118,6 +118,22 @@ fn test_lexicon_hybrid_sanskrit_stem_scoring() {
     );
     assert!(lex.is_native_tamil(&encode_devanagari("कडमैगळ्").eslp));
     assert!(lex.is_native_tamil(&encode_devanagari("कडैसि").eslp));
+    assert!(
+        lex.is_native_tamil(&encode_devanagari("पार्क्कत्तक्कवै").eslp),
+        "Tamil verbal compound `पार्क्कत्तक्कवै` must be recognized as native Tamil"
+    );
+    assert!(manipravaalifier::lexicon::has_illegal_mixed_voicing_stop_cluster(
+        &encode_devanagari("मुहुर्त्दत्तिल्").eslp
+    ));
+    assert!(manipravaalifier::lexicon::has_illegal_mixed_voicing_stop_cluster(
+        &encode_devanagari("अत्भुत").eslp
+    ));
+    assert!(!manipravaalifier::lexicon::has_illegal_mixed_voicing_stop_cluster(
+        &encode_devanagari("मुहुर्तत्तिल्").eslp
+    ));
+    assert!(!manipravaalifier::lexicon::has_illegal_mixed_voicing_stop_cluster(
+        &encode_devanagari("अद्भुत").eslp
+    ));
     assert!(is_phonetically_compatible("पागत्तै", "भागत्तै"));
 }
 
@@ -134,6 +150,11 @@ fn test_neural_end_to_end_if_model_present() {
         manipravaalifier::manipravaalify("वेदार्त्तमऱुदियिडुवदु स्म्रुदीदिहासबुराणङ्गळाले।"),
         "वेदार्थमऱुदियिडुवदु स्मृतीतिहासपुराणङ्गळाले।"
     );
+    // Regression checks from real Strī-dharma-paddhati spot-check:
+    let sdp1 = manipravaalifier::manipravaalify("विऴित्तबिन् पार्क्कत्तक्कवै तगादवैगळैच् चॊल्लु किऱार् कात्यायनर्:-");
+    assert!(sdp1.contains("पार्क्कत्तक्कवै"), "Tamil `पार्क्कत्तक्कवै` must stay untouched, got: {sdp1}");
+    let sdp2 = manipravaalifier::manipravaalify("ऎव्विडत्तिल् प्राह्म मुहुर्त्तत्तिल् तम्बदिगळ् सयनत्तै सेविक्किऱार्गळो अन्द वीडु च्मसान समम्.");
+    assert!(!sdp2.contains("र्त्द"), "Must not emit illegal mixed-voicing cluster `र्त्द`, got: {sdp2}");
     // Pure Tamil must remain 100% untouched
     let pure_tam = "उयर्वऱ उयर्नलम् उडैयवऩ् यवऩवऩ् मयर्वऱ मदिनलम् अरुळिऩऩ् यवऩवऩ्।";
     assert_eq!(manipravaalifier::manipravaalify(pure_tam), pure_tam);

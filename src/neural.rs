@@ -43,10 +43,17 @@ pub struct NeuralConfig {
     pub rerank_uncertainty_threshold: f32,
     /// Prefer INT8 quantized ONNX if both FP32 and INT8 exist.
     pub prefer_int8: bool,
+    /// Number of ONNX Runtime intra-op CPU threads (default: `2`, or `ORT_NUM_THREADS` env var).
+    pub intra_threads: usize,
 }
 
 impl Default for NeuralConfig {
     fn default() -> Self {
+        let env_threads = std::env::var("ORT_NUM_THREADS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(2);
         Self {
             model_dir: None,
             edit_threshold: 0.50,
@@ -55,6 +62,7 @@ impl Default for NeuralConfig {
             use_lexicon_rerank: true,
             rerank_uncertainty_threshold: 0.90,
             prefer_int8: false,
+            intra_threads: env_threads,
         }
     }
 }
@@ -139,13 +147,13 @@ pub fn is_neural_available(model_dir: Option<&Path>) -> bool {
     resolve_onnx_model_path(model_dir, false).is_some() && resolve_ort_dylib_path().is_some()
 }
 
-fn load_session(onnx_path: &Path) -> Result<Session, String> {
+fn load_session(onnx_path: &Path, intra_threads: usize) -> Result<Session, String> {
     ensure_ort_initialized()?;
     Session::builder()
         .map_err(|e| format!("ort SessionBuilder: {e}"))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| format!("ort optimization level: {e}"))?
-        .with_intra_threads(2)
+        .with_intra_threads(intra_threads.max(1))
         .map_err(|e| format!("ort intra_threads: {e}"))?
         .with_inter_threads(1)
         .map_err(|e| format!("ort inter_threads: {e}"))?
@@ -274,7 +282,7 @@ pub fn neural_manipravaalify(
         .lock()
         .map_err(|_| "ONNX session cache poisoned".to_string())?;
     if !guard.contains_key(&onnx_path) {
-        let sess = load_session(&onnx_path)?;
+        let sess = load_session(&onnx_path, cfg.intra_threads)?;
         guard.insert(onnx_path.clone(), sess);
     }
     let session = guard.get_mut(&onnx_path).unwrap();
@@ -379,6 +387,17 @@ pub fn neural_manipravaalify(
                             && *op != OP_KEEP
                         {
                             *op = OP_KEEP;
+                        }
+                    }
+
+                    // Guard 3: Never introduce a phonotactically illegal mixed-voicing stop cluster
+                    // (e.g. `मुहुर्त्तत्तिल्` -> `मुहुर्त्दत्तिल्`) if the input word did not already have one.
+                    if !crate::lexicon::has_illegal_mixed_voicing_stop_cluster(word_slice) {
+                        let cand_eslp = crate::codec::apply_ops(word_slice, &ops[w_start..w_end]);
+                        if crate::lexicon::has_illegal_mixed_voicing_stop_cluster(&cand_eslp) {
+                            for op in ops.iter_mut().take(w_end).skip(w_start) {
+                                *op = OP_KEEP;
+                            }
                         }
                     }
 

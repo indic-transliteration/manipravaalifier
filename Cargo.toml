@@ -1,6 +1,6 @@
 [package]
 name = "manipravaalifier"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 authors = ["Sanskrit programmers <sanskrit-programmers@googlegroups.com>"]
 description = "Neural + phonetic-constrained Maṇipravāḷifier: restores Sanskrit forms mangled by deficient Tamil script transliteration while preserving Tamil untouched."

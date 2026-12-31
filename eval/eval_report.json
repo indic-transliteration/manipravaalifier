@@ -69,7 +69,7 @@
         "total_unchanged_words": 132
       }
     },
-    "avg_ms_per_case": 0.08,
+    "avg_ms_per_case": 0.1,
     "sample_diffs": [
       [
         "classic_dharma_artha",
@@ -233,7 +233,7 @@
         "total_unchanged_words": 132
       }
     },
-    "avg_ms_per_case": 0.75,
+    "avg_ms_per_case": 0.83,
     "sample_diffs": [
       [
         "classic_saucacara",
@@ -397,7 +397,7 @@
         "total_unchanged_words": 132
       }
     },
-    "avg_ms_per_case": 48.73,
+    "avg_ms_per_case": 49.18,
     "sample_diffs": [
       [
         "classic_svarabhakti",
@@ -561,7 +561,7 @@
         "total_unchanged_words": 132
       }
     },
-    "avg_ms_per_case": 44.14,
+    "avg_ms_per_case": 45.99,
     "sample_diffs": [
       [
         "classic_svarabhakti",
@@ -725,7 +725,7 @@
         "total_unchanged_words": 132
       }
     },
-    "avg_ms_per_case": 81.12,
+    "avg_ms_per_case": 107.09,
     "sample_diffs": [
       [
         "classic_svarabhakti",

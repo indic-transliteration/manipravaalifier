@@ -3,7 +3,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use manipravaalifier::codec::{all_op_names, NUM_EDIT_OPS, NUM_PHON_CATS, VOCAB_CHARS, VOCAB_SIZE};
 use manipravaalifier::data_builder::{build_datasets, BuildDataConfig};
@@ -114,6 +114,39 @@ enum Cmd {
         model_dir: Option<PathBuf>,
         #[arg(long, default_value_t = 1)]
         passes: usize,
+        /// ONNX Runtime intra-op thread count (default: 2).
+        #[arg(long, default_value_t = 2)]
+        threads: usize,
+        #[arg(long)]
+        int8: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Batch-process plain Markdown files in a directory (reusing one ONNX session + dual FSTs),
+    /// automatically skipping `_index.md` and non-Tamil/Maṇipravāḷa translations (`en`/`hi`/`te`).
+    BatchDir {
+        /// Directory (or single `.md` file) to process.
+        #[arg(long)]
+        path: PathBuf,
+        /// Also process `_index.md` files (skipped by default).
+        #[arg(long)]
+        include_index: bool,
+        /// Comma-separated filename suffixes to skip (default: `_en.md,_hi.md,_te.md,_kn.md,_ml.md`).
+        #[arg(long, default_value = "_en.md,_hi.md,_te.md,_kn.md,_ml.md")]
+        exclude_suffixes: String,
+        /// Comma-separated relative-path prefixes or path components to skip (default: `en_,hi.,_hi/,/en/,/hi/,/te/`).
+        #[arg(long, default_value = "en_,hi.,_hi/,/en/,/hi/,/te/")]
+        exclude_patterns: String,
+        /// Only process files whose filename matches this suffix (e.g. `_ta.md`).
+        #[arg(long)]
+        only_suffix: Option<String>,
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 1)]
+        passes: usize,
+        /// ONNX Runtime intra-op thread count (default: 2).
+        #[arg(long, default_value_t = 2)]
+        threads: usize,
         #[arg(long)]
         int8: bool,
         #[arg(long)]
@@ -320,6 +353,7 @@ fn main() {
             keys,
             model_dir,
             passes,
+            threads,
             int8,
             dry_run,
         } => {
@@ -330,18 +364,21 @@ fn main() {
                 .collect();
             let mut mp = Manipravaalifier::new().with_passes(passes);
             mp.neural_cfg.prefer_int8 = int8;
+            mp.neural_cfg.intra_threads = threads.max(1);
             if let Some(d) = model_dir {
                 mp = mp.with_model_dir(d);
             }
             let files: Vec<PathBuf> = if path.is_file() {
                 vec![path]
             } else {
-                walkdir::WalkDir::new(&path)
+                let mut v: Vec<PathBuf> = walkdir::WalkDir::new(&path)
                     .into_iter()
                     .flatten()
                     .filter(|e| e.file_type().is_file() && e.path().extension().and_then(|s| s.to_str()) == Some("md"))
                     .map(|e| e.into_path())
-                    .collect()
+                    .collect();
+                v.sort();
+                v
             };
             let mut total_blocks = 0usize;
             let mut changed_files = 0usize;
@@ -370,6 +407,98 @@ fn main() {
             }
             if res_err.is_ok() {
                 println!("Processed {total_blocks} matching blocks across {changed_files} changed files.");
+            }
+            res_err
+        }
+        Cmd::BatchDir {
+            path,
+            include_index,
+            exclude_suffixes,
+            exclude_patterns,
+            only_suffix,
+            model_dir,
+            passes,
+            threads,
+            int8,
+            dry_run,
+        } => {
+            let ex_sufs: Vec<String> = exclude_suffixes
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let ex_pats: Vec<String> = exclude_patterns
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut mp = Manipravaalifier::new().with_passes(passes);
+            mp.neural_cfg.prefer_int8 = int8;
+            mp.neural_cfg.intra_threads = threads.max(1);
+            if let Some(d) = model_dir {
+                mp = mp.with_model_dir(d);
+            }
+            let base_dir = if path.is_file() {
+                path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf()
+            } else {
+                path.clone()
+            };
+            let mut files: Vec<PathBuf> = if path.is_file() {
+                vec![path]
+            } else {
+                walkdir::WalkDir::new(&path)
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| e.file_type().is_file() && e.path().extension().and_then(|s| s.to_str()) == Some("md"))
+                    .map(|e| e.into_path())
+                    .collect()
+            };
+            files.sort();
+            let mut processed = 0usize;
+            let mut changed = 0usize;
+            let mut skipped = 0usize;
+            let mut res_err: Result<(), String> = Ok(());
+            for f in files {
+                let rel = f
+                    .strip_prefix(&base_dir)
+                    .unwrap_or(&f)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if should_skip_batch_relpath(&rel, include_index, &ex_sufs, &ex_pats, only_suffix.as_deref()) {
+                    skipped += 1;
+                    continue;
+                }
+                let Ok(raw) = fs::read_to_string(&f) else { continue; };
+                processed += 1;
+                let t0 = std::time::Instant::now();
+                match mp.restore_markdown(&raw) {
+                    Ok(updated) => {
+                        let dt = t0.elapsed().as_secs_f32();
+                        if updated != raw {
+                            changed += 1;
+                            if !dry_run {
+                                if let Err(e) = fs::write(&f, &updated) {
+                                    res_err = Err(format!("write {}: {e}", f.display()));
+                                    break;
+                                }
+                            }
+                            println!(
+                                "updated {rel} ({} chars, {dt:.1}s{})",
+                                raw.chars().count(),
+                                if dry_run { ", dry-run" } else { "" }
+                            );
+                        } else {
+                            println!("unchanged {rel} ({dt:.1}s)");
+                        }
+                    }
+                    Err(e) => {
+                        res_err = Err(format!("process {rel}: {e}"));
+                        break;
+                    }
+                }
+            }
+            if res_err.is_ok() {
+                println!("BatchDir done: {changed}/{processed} files updated ({skipped} skipped).");
             }
             res_err
         }
@@ -545,4 +674,59 @@ fn process_matching_details_in_md(
 
     out.push_str(&md[last_emitted..]);
     Ok((out, count))
+}
+
+fn should_skip_batch_relpath(
+    rel: &str,
+    include_index: bool,
+    exclude_suffixes: &[String],
+    exclude_patterns: &[String],
+    only_suffix: Option<&str>,
+) -> bool {
+    let fname = rel.rsplit('/').next().unwrap_or(rel);
+    if !include_index && fname == "_index.md" {
+        return true;
+    }
+    if let Some(osuf) = only_suffix {
+        if !fname.ends_with(osuf) {
+            return true;
+        }
+    }
+    if exclude_suffixes.iter().any(|s| fname.ends_with(s.as_str())) {
+        return true;
+    }
+    let wrapped = format!("/{rel}");
+    if exclude_patterns
+        .iter()
+        .any(|p| rel.starts_with(p.as_str()) || fname.starts_with(p.as_str()) || wrapped.contains(p.as_str()))
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_skip_batch_relpath;
+
+    #[test]
+    fn test_batch_dir_exclusion_rules() {
+        let sufs: Vec<String> = ["_en.md", "_hi.md", "_te.md"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let pats: Vec<String> = ["en_", "hi.", "_hi/", "/en/", "/hi/", "/te/"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(should_skip_batch_relpath("_index.md", false, &sufs, &pats, None));
+        assert!(!should_skip_batch_relpath("_index.md", true, &sufs, &pats, None));
+        assert!(should_skip_batch_relpath("en_satyamUrti.md", false, &sufs, &pats, None));
+        assert!(should_skip_batch_relpath("hi.md", false, &sufs, &pats, None));
+        assert!(should_skip_batch_relpath("shiva-prasAda_hi/01.md", false, &sufs, &pats, None));
+        assert!(should_skip_batch_relpath("mUlam_te.md", false, &sufs, &pats, None));
+        assert!(!should_skip_batch_relpath("01_tiru-mantram.md", false, &sufs, &pats, None));
+        assert!(!should_skip_batch_relpath("foo_ta.md", false, &sufs, &pats, Some("_ta.md")));
+        assert!(should_skip_batch_relpath("01_tiru-mantram.md", false, &sufs, &pats, Some("_ta.md")));
+    }
 }

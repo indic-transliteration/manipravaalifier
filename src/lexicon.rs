@@ -207,6 +207,91 @@ const TAMIL_SUFFIXES_ESLP: &[&str] = &[
     "BUtarAga",
 ];
 
+/// Returns `true` if `eslp` contains an adjacent pair of stops with conflicting voicing
+/// (voiceless stop directly adjacent to voiced stop, e.g. `td` in `मुहुर्त्दत्तिल्` or `tB` in `अत्भुत`).
+/// Both Sanskrit (`खरि च` 8.4.55 / `झलां जश् झशि` 8.4.53) and Tamil forbid mixed-voicing stop clusters.
+#[inline]
+pub fn has_illegal_mixed_voicing_stop_cluster(eslp: &[u8]) -> bool {
+    #[inline]
+    fn stop_voicing(b: u8) -> i8 {
+        match b {
+            b'k' | b'K' | b'c' | b'C' | b'w' | b'W' | b't' | b'T' | b'p' | b'P' => 1,
+            b'g' | b'G' | b'j' | b'J' | b'q' | b'Q' | b'd' | b'D' | b'b' | b'B' => -1,
+            _ => 0,
+        }
+    }
+    for win in eslp.windows(2) {
+        let v0 = stop_voicing(win[0]);
+        let v1 = stop_voicing(win[1]);
+        if v0 != 0 && v1 != 0 && v0 != v1 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Tamil verbal / participial / compound endings in Extended-SLP1 (checked by `is_native_tamil`).
+const TAMIL_VERBAL_SUFFIXES_ESLP: &[&str] = &[
+    "ttakkavE",
+    "ttakkadu",
+    "ttakkavaV",
+    "ttakkavan",
+    "ttakkavar",
+    "ttakka",
+    "takkavE",
+    "takkadu",
+    "takka",
+    "kkappaqugiZa",
+    "kkappaqugiRqa",
+    "kkappaqum",
+    "kkappaqqa",
+    "kkappadu",
+    "kkir2ArgaL",
+    "kkiZArgaL",
+    "kkiZavaV",
+    "kkiZavan",
+    "kkiZadu",
+    "kkiZa",
+    "kkum",
+    "kkavum",
+    "kkoLLaveRqum",
+    "kkoLLum",
+    "kkoLLa",
+    "kkoRqu",
+    "kkoRqa",
+    "mAwwAL",
+    "mAwwAr",
+    "mAwwA",
+    "ppaqqadu",
+    "ppaqugiRqa",
+    "ppaqugiZa",
+    "ppaqum",
+    "ppaqqa",
+    "veRqum",
+    "veRqiya",
+    "viqugiZa",
+    "viqum",
+    "pOgiZa",
+    "pOgum",
+    "irukkiZa",
+    "irukkum",
+    "irundu",
+    "dE",
+    "dAl",
+    "dAle",
+    "du",
+    "da",
+    "gaLE",
+    "gaL",
+    "gaLukku",
+    "gaLil",
+    "gaLAl",
+    "kkaL",
+    "yE",
+    "yil",
+    "yAl",
+];
+
 enum FstIndex {
     /// Extended-SLP1 `fst::Set` (our compiled `sanskrit.fst` / `tamil_native.fst`).
     EslpSet(Set<Vec<u8>>),
@@ -381,27 +466,31 @@ impl SanskritLexicon {
                 }
             }
         }
-        // Handle Tamil case/verbal endings on native stems (e.g. `मुदलियदै`, `कडमैगळ्`, `पडुगिण्ड्रन`)
-        for extra_suf in [
-            b"dE".as_slice(),
-            b"dAl",
-            b"dAle",
-            b"du",
-            b"da",
-            b"gaLE",
-            b"gaL",
-            b"gaLukku",
-            b"gaLil",
-            b"gaLAl",
-            b"kkaL",
-            b"yE",
-            b"yil",
-            b"yAl",
-        ] {
-            if eslp.len() > extra_suf.len() + 2 && eslp.ends_with(extra_suf) {
-                let stem = &eslp[..eslp.len() - extra_suf.len()];
+        // Handle Tamil case/verbal/participial endings on native stems (e.g. `मुदलियदै`, `कडमैगळ्`, `पार्क्कत्तक्कवै`)
+        for extra_suf in TAMIL_VERBAL_SUFFIXES_ESLP {
+            let sb = extra_suf.as_bytes();
+            if eslp.len() > sb.len() + 2 && eslp.ends_with(sb) {
+                let stem = &eslp[..eslp.len() - sb.len()];
                 if tam.contains(stem) {
                     return true;
+                }
+            }
+        }
+        // Check 2-part native Tamil compound (with optional Tamil sandhi geminate `k/c/t/p` at seam)
+        if eslp.len() >= 8 {
+            for split in 4..=(eslp.len() - 4) {
+                if tam.contains(&eslp[..split]) {
+                    let tail = &eslp[split..];
+                    if tam.contains(tail) {
+                        return true;
+                    }
+                    if tail.len() >= 5
+                        && matches!(tail[0], b'k' | b'c' | b't' | b'p')
+                        && tail[0] == tail[1]
+                        && tam.contains(&tail[1..])
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -519,17 +608,21 @@ impl SanskritLexicon {
         let base_cand = apply_ops(word_eslp, base_ops);
         let base_bonus = self.sanskrit_attestation_bonus(&base_cand);
         let orig_all_keep = base_ops.iter().all(|&o| o == OP_KEEP);
+        let input_has_mixed_voicing = has_illegal_mixed_voicing_stop_cluster(word_eslp);
+        let base_has_new_mixed_voicing =
+            !input_has_mixed_voicing && has_illegal_mixed_voicing_stop_cluster(&base_cand);
         let has_tam_excl = word_eslp
             .iter()
             .any(|&b| matches!(b, b'V' | b'Z' | b'$' | b'@' | b'#'));
         let input_is_native_tamil = self.is_native_tamil(word_eslp);
 
         // Dual-dictionary OOV rescue mode:
-        // When the neural 1-best is NOT attested in `sanskrit.fst` AND input is NOT a native Tamil word,
+        // When the neural 1-best is NOT attested in `sanskrit.fst` AND input is NOT a native Tamil word
+        // (or introduces a phonotactically illegal mixed-voicing stop cluster like `मुहुर्त्दत्तिल्`),
         // inspect the 5 least-confident positions regardless of threshold so `sanskrit.fst` (MW+Apte+DCS)
         // can rescue overconfident single-char slips (e.g. अधातो->अथातो, स्वयम्बुवा->स्वयम्भुवा,
         // पापिष्टन्->पापिष्ठन्, विदवै->विधवै, च्मसान->श्मशान, पुभुक्षु->बुभुक्षु, समस्कृत->संस्कृत).
-        let oov_rescue = !input_is_native_tamil && base_bonus == 0.0;
+        let oov_rescue = (!input_is_native_tamil && base_bonus == 0.0) || base_has_new_mixed_voicing;
 
         let mut uncertain_positions: Vec<(usize, Vec<(u16, f32)>)> = Vec::new();
         for i in 0..n {
@@ -576,9 +669,12 @@ impl SanskritLexicon {
             beam = next_beam;
         }
 
-        // Always include all-KEEP in beam if input is an attested native Tamil word!
+        // Always include all-KEEP in beam if input is an attested native Tamil word
+        // or if the base prediction introduces an illegal mixed-voicing stop cluster!
         let all_keep_ops = vec![OP_KEEP; n];
-        if input_is_native_tamil && !beam.iter().any(|(o, _)| o == &all_keep_ops) {
+        if (input_is_native_tamil || base_has_new_mixed_voicing)
+            && !beam.iter().any(|(o, _)| o == &all_keep_ops)
+        {
             let mut keep_delta = 0.0f32;
             for i in 0..n {
                 if base_ops[i] != OP_KEEP {
@@ -610,7 +706,7 @@ impl SanskritLexicon {
             let tam_keep_bonus = if is_keep && input_is_native_tamil {
                 if !any_edit_attested_skt {
                     // Input is an attested native Tamil word and NO edit produces a valid Sanskrit word!
-                    // Hard-protect native Tamil words (कडमैगळ्, कडैसि, मुदलियदै) against OOV chimeras.
+                    // Hard-protect native Tamil words (कडमैगळ्, कडैसि, मुदलियदै, पार्क्कत्तक्कवै) against OOV chimeras.
                     12.0
                 } else {
                     0.4
@@ -627,7 +723,15 @@ impl SanskritLexicon {
             } else {
                 0.0
             };
-            let total = neural_delta + skt_bonus + tam_keep_bonus + tam_guard;
+            let voicing_penalty = if !is_keep
+                && !input_has_mixed_voicing
+                && has_illegal_mixed_voicing_stop_cluster(&cand_eslp)
+            {
+                -8.0
+            } else {
+                0.0
+            };
+            let total = neural_delta + skt_bonus + tam_keep_bonus + tam_guard + voicing_penalty;
             if total > best_total {
                 best_total = total;
                 best_ops = ops;
