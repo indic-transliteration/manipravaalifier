@@ -696,13 +696,9 @@ fn should_skip_batch_relpath(
         return true;
     }
     let wrapped = format!("/{rel}");
-    if exclude_patterns
+    exclude_patterns
         .iter()
         .any(|p| rel.starts_with(p.as_str()) || fname.starts_with(p.as_str()) || wrapped.contains(p.as_str()))
-    {
-        return true;
-    }
-    false
 }
 
 #[cfg(test)]
