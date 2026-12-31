@@ -1,35 +1,101 @@
 [
   {
-    "val_loss": 0.0461,
-    "edit_prec": 89.0,
-    "edit_rec": 92.22,
-    "edit_f1": 90.58,
+    "val_loss": 0.0523,
+    "edit_prec": 84.84,
+    "edit_rec": 94.07,
+    "edit_f1": 89.22,
+    "tam_fpr": 0.1884,
+    "tam_fp_chars": 149,
+    "epoch": 1,
+    "train_loss": 0.1436,
+    "secs": 520.0
+  },
+  {
+    "val_loss": 0.0404,
+    "edit_prec": 90.91,
+    "edit_rec": 92.58,
+    "edit_f1": 91.74,
     "tam_fpr": 0.1353,
     "tam_fp_chars": 107,
-    "epoch": 1,
-    "train_loss": 0.1546,
-    "secs": 312.4
+    "epoch": 2,
+    "train_loss": 0.051,
+    "secs": 525.4
   },
   {
-    "val_loss": 0.0368,
-    "edit_prec": 91.52,
-    "edit_rec": 93.91,
-    "edit_f1": 92.7,
+    "val_loss": 0.0339,
+    "edit_prec": 91.36,
+    "edit_rec": 95.46,
+    "edit_f1": 93.37,
+    "tam_fpr": 0.067,
+    "tam_fp_chars": 53,
+    "epoch": 3,
+    "train_loss": 0.0352,
+    "secs": 524.9
+  },
+  {
+    "val_loss": 0.0265,
+    "edit_prec": 94.22,
+    "edit_rec": 95.85,
+    "edit_f1": 95.03,
+    "tam_fpr": 0.0531,
+    "tam_fp_chars": 42,
+    "epoch": 4,
+    "train_loss": 0.0263,
+    "secs": 524.9
+  },
+  {
+    "val_loss": 0.0268,
+    "edit_prec": 93.47,
+    "edit_rec": 96.52,
+    "edit_f1": 94.97,
+    "tam_fpr": 0.0708,
+    "tam_fp_chars": 56,
+    "epoch": 5,
+    "train_loss": 0.0197,
+    "secs": 524.1
+  },
+  {
+    "val_loss": 0.0261,
+    "edit_prec": 94.55,
+    "edit_rec": 96.94,
+    "edit_f1": 95.73,
+    "tam_fpr": 0.0291,
+    "tam_fp_chars": 23,
+    "epoch": 6,
+    "train_loss": 0.0138,
+    "secs": 525.2
+  },
+  {
+    "val_loss": 0.0265,
+    "edit_prec": 94.92,
+    "edit_rec": 97.14,
+    "edit_f1": 96.01,
     "tam_fpr": 0.0632,
     "tam_fp_chars": 50,
-    "epoch": 2,
-    "train_loss": 0.044,
-    "secs": 306.2
+    "epoch": 7,
+    "train_loss": 0.0096,
+    "secs": 526.1
   },
   {
-    "val_loss": 0.0337,
-    "edit_prec": 91.91,
-    "edit_rec": 95.7,
-    "edit_f1": 93.77,
-    "tam_fpr": 0.1024,
-    "tam_fp_chars": 81,
-    "epoch": 3,
-    "train_loss": 0.0297,
-    "secs": 305.5
+    "val_loss": 0.029,
+    "edit_prec": 95.56,
+    "edit_rec": 96.91,
+    "edit_f1": 96.23,
+    "tam_fpr": 0.0341,
+    "tam_fp_chars": 27,
+    "epoch": 8,
+    "train_loss": 0.0065,
+    "secs": 526.3
+  },
+  {
+    "val_loss": 0.03,
+    "edit_prec": 95.49,
+    "edit_rec": 97.02,
+    "edit_f1": 96.25,
+    "tam_fpr": 0.0442,
+    "tam_fp_chars": 35,
+    "epoch": 9,
+    "train_loss": 0.005,
+    "secs": 525.6
   }
 ]

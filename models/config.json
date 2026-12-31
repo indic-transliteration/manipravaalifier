@@ -9,7 +9,7 @@
   "d_ff": 1024,
   "kernel_size": 7,
   "n_params": 12178762,
-  "best_val_edit_f1": 93.77,
-  "train_examples": 102293,
+  "best_val_edit_f1": 96.25,
+  "train_examples": 114409,
   "val_examples": 3142
 }

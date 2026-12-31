@@ -89,6 +89,20 @@ def main():
             commit_message=f"Upload {dst}",
         )
         print(f"  Uploaded {dst}", flush=True)
+    # Remove stale external .onnx.data sidecar if model is now single-file
+    if not (repo / "models/manipravaalifier_slp1.onnx.data").is_file():
+        try:
+            existing = set(api.list_repo_files(repo_id=args.repo_id, repo_type="model"))
+            if "manipravaalifier_slp1.onnx.data" in existing:
+                api.delete_file(
+                    path_in_repo="manipravaalifier_slp1.onnx.data",
+                    repo_id=args.repo_id,
+                    repo_type="model",
+                    commit_message="Remove obsolete external .onnx.data sidecar (v0.2.0 uses single-file ONNX)",
+                )
+                print("  Deleted obsolete manipravaalifier_slp1.onnx.data", flush=True)
+        except Exception as e:
+            print(f"  WARN could not check/delete stale .onnx.data: {e}", flush=True)
     print(f"Published cleanly to https://huggingface.co/{args.repo_id}")
 
 

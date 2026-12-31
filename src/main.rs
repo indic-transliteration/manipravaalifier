@@ -89,10 +89,10 @@ enum Cmd {
     },
     /// Download pre-trained ONNX weights and dual FST dictionaries from GitHub Releases (default) or Hugging Face.
     DownloadModel {
-        /// Base download URL (defaults to GitHub Release v0.1.0; or pass e.g. `https://huggingface.co/sanskrit-coders/manipravaalifier-slp1/resolve/main`).
+        /// Base download URL (defaults to GitHub Release v0.2.0; or pass e.g. `https://huggingface.co/sanskrit-coders/manipravaalifier-slp1/resolve/main`).
         #[arg(
             long,
-            default_value = "https://github.com/indic-transliteration/manipravaalifier/releases/download/v0.1.0"
+            default_value = "https://github.com/indic-transliteration/manipravaalifier/releases/download/v0.2.0"
         )]
         base_url: String,
         #[arg(long, default_value = "models")]

@@ -30,35 +30,36 @@ Neural + phonetic-constrained **Maṇipravāḷifier** in Rust: restores Sanskri
   - `Scribal` (`ऋ→रु/इरु/अरु`, `ज्ञ→ञ`, `श→स/च`, post-`r` stop doubling `अर्थ→अर्त्त`/`स्वर्ग→स्वर्क्क`, `ह्म→म्ह`, `ंस→म्स`)
   - `HeavyScribal` (Tamil svarabhakti epenthesis: `प्र→पिर`, `कृ→किरु`, `C्य→Cिय`, `त्त्व→त्तुव`, `ह→ग`, `क्ष→ट्च`)
   - `Partial` + Identity examples (teaches idempotency and multi-pass self-correction)
-- **Zero-Leakage Training Corpus (`src/data_builder.rs`, 102K training / 3.1K held-out val sequences):**
+- **Zero-Leakage Training Corpus (`src/data_builder.rs`, 114K dictionary-enriched training / 3.1K held-out val sequences):**
   - Clean Maṇipravāḷa: *Rahasya-traya-sāra* core (`विश्वास-प्रस्तुतिः`/`मूलम्`), *Sārabodhinī* (`४२तमाहोबिल-यतिः`), 2-script `RTS/mUlam/2-script` (exact character-level Sanskrit/Tamil boundaries), filtered *Sārāsvādinī* & *Sāra-dīpikā*.
-  - Broad Sanskrit + Synthetic Maṇipravāḷa hybrids: Dharmaśāstra (strictly excluding *Strī-dharma-paddhati*), Vedānta (strictly excluding *Śrī-vacana-bhūṣaṇam*), Rāmāyaṇa.
-  - Pure Tamil negatives (`100% KEEP`): *Nālāyira Divya Prabandham* `mUlam.md`, RTS pure Tamil verses (`मूलम् (त॰प॰)`), pure Tamil spans from `2-script`.
+  - Broad Sanskrit + Synthetic Maṇipravāḷa hybrids: Dharmaśāstra (strictly excluding *Strī-dharma-paddhati*), Vedānta (strictly excluding *Śrī-vacana-bhūṣaṇam*), Rāmāyaṇa, plus `2,255` Madras Tamil Lexicon Sanskrit-etymology pairs and `45,000` sampled Monier-Williams / Apte headwords.
+  - Pure Tamil negatives (`100% KEEP`): *Nālāyira Divya Prabandham* `mUlam.md`, RTS pure Tamil verses (`मूलम् (त॰प॰)`), pure Tamil spans from `2-script`, and CRE-A native Tamil example sentences.
   - Held-out evaluation: 5 unseen RTS chapters (`20`, `21`, `22`, `26`, `31`) + completely unseen real gold passages in `eval/gold_benchmark.toml` (*Śrī-vacana-bhūṣaṇam* core & *Saumya-jāmātā* commentary, *Tryambaka-makhin's Strī-dharma-paddhati* commentary, contextual minimal pairs, and pure Tamil guard sentences).
 
 ---
 
 ## Benchmarks (100% Held-Out Real Texts)
 
-Evaluated on `eval/gold_benchmark.toml` (**34 real hand-verified passages** from completely unseen *Śrī-vacana-bhūṣaṇam* core & *Saumya-jāmātā* commentary, *Tryambaka-makhin's Strī-dharma-paddhati* commentary in `ण्ड्र/ट्र` no-alveolar style, contextual minimal pairs, and pure Tamil preservation tests — none present in training):
+Evaluated on `eval/gold_benchmark.toml` (**44 hand-verified cases** including real passages from completely unseen *Śrī-vacana-bhūṣaṇam* core & *Saumya-jāmātā* commentary, *Tryambaka-makhin's Strī-dharma-paddhati* commentary in `ण्ड्र/ट्र` no-alveolar style, contextual minimal pairs, and pure Tamil preservation tests — none present in training):
 
 | Engine | CER ↓ | WER ↓ | Word Edit Prec ↑ | Word Edit Rec ↑ | Word Edit F1 ↑ | Pure Tamil FP ↓ | CPU Speed |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| No-op (raw `transliterate_tamil`) | `6.39%` | `37.27%` | `100.00%` | `0.00%` | `0.00%` | `0 / 56` | `0.10 ms` |
+| No-op (raw `transliterate_tamil`) | `6.39%` | `37.27%` | `100.00%` | `0.00%` | `0.00%` | `0 / 56` | `0.08 ms` |
 | Legacy `sanscript::tamil::manipravaalify` (`manual.tsv`, 365 rules) | `4.97%` | `29.81%` | `87.80%` | `20.00%` | `32.58%` | `0 / 56` | `0.75 ms` |
-| **`manipravaalifier` Neural ONNX (raw, 8-layer Conformer, 12.2M params)** | **`1.63%`** | **`13.04%`** | `75.15%` | `68.89%` | `71.88%` | **`0 / 56`** | `54.8 ms` |
-| **`manipravaalifier` Neural ONNX + Dual Sanskrit/Tamil FST Reranker** | **`1.32%`** | **`10.14%`** | **`83.03%`** | **`76.11%`** | **`79.42%`** | **`0 / 56`** | **`51.0 ms`** |
+| `manipravaalifier` v0.1.0 (3 ep, 102K seqs) + Dual FST | `1.32%` | `10.14%` | `83.03%` | `76.11%` | `79.42%` | `0 / 56` | `51.0 ms` |
+| **`manipravaalifier` v0.2.0 Neural ONNX (raw, 9 ep, 12.2M params)** | **`1.15%`** | **`8.07%`** | `87.73%` | `79.44%` | `83.38%` | **`0 / 56`** | `48.7 ms` |
+| **`manipravaalifier` v0.2.0 Neural ONNX + Dual Sanskrit/Tamil FST** | **`1.13%`** | **`7.87%`** | **`88.89%`** | **`80.00%`** | **`84.21%`** | **`0 / 56`** | **`44.1 ms`** |
 
-By category (Neural ONNX + Dual FST):
+By category (`v0.2.0` Neural ONNX + Dual FST):
 - **Pure Tamil preservation (`pure_tamil`):** `0.00% CER`, `0.00% WER`, **`100.0%` exact match (`0 / 56` false positives)**
-- **Contextual minimal pairs (`contextual`):** `1.07% CER`, `91.30%` prec / `84.00%` rec / **`87.50%` F1**
-- **Unseen *Strī-dharma-paddhati* (`sdp_real`, `ण्ड्र/ट्र` style):** `1.61% CER`, `86.27%` prec / `73.33%` rec / **`79.28%` F1**
-- **Unseen *Śrī-vacana-bhūṣaṇam* (`svb_real`):** `1.27% CER`, `78.31%` prec / `75.58%` rec / **`76.92%` F1**
+- **Contextual minimal pairs (`contextual`):** `0.89% CER`, `91.30%` prec / `84.00%` rec / **`87.50%` F1**
+- **Unseen *Strī-dharma-paddhati* (`sdp_real`, `ण्ड्र/ट्र` style):** `1.74% CER`, `93.88%` prec / `76.67%` rec / **`84.40%` F1**
+- **Unseen *Śrī-vacana-bhūṣaṇam* (`svb_real`):** `0.85% CER`, `85.37%` prec / `81.40%` rec / **`83.33%` F1**
 
-- **Held-out *Rahasyatraya-sāra* validation (`3,142` sequences across 5 unseen chapters):** **`93.77%`** character-edit F1 (`91.91%` precision, `95.70%` recall, `0.10%` Tamil char FPR).
+- **Held-out *Rahasyatraya-sāra* validation (`3,142` sequences across 5 unseen chapters):** **`96.25%`** character-edit F1 (`95.49%` precision, `97.02%` recall, `0.044%` Tamil char FPR).
 - **Published Hugging Face Model & Dictionaries:** [`sanskrit-coders/manipravaalifier-slp1`](https://huggingface.co/sanskrit-coders/manipravaalifier-slp1)
-  - FP32 ONNX: `models/manipravaalifier_slp1.onnx` (+ `.onnx.data`, `49.3 MB`)
-  - INT8 ONNX: `models/manipravaalifier_slp1_int8.onnx` (`13.0 MB`)
+  - FP32 ONNX: `models/manipravaalifier_slp1.onnx` (`49.9 MB`, single-file)
+  - INT8 ONNX: `models/manipravaalifier_slp1_int8.onnx` (`13.5 MB`, single-file)
   - Dual Extended-SLP1 FSTs (`manipravaalifier build-dicts` or `download-model`):
     - `data/sanskrit.fst` (`648,251` entries, `2.5 MB` — Monier-Williams, Apte, Śabdasāgara, `doc_curation` padas/stems)
     - `data/tamil_native.fst` (`168,555` entries, `965 KB` — Madras University Tamil Lexicon, CRE-A, *Nālāyira Divya Prabandham*)

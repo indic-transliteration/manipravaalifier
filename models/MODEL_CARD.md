@@ -25,8 +25,8 @@ Compact CPU-first **Extended-SLP1 Bidirectional Conformer Edit-Tagger** (ONNX FP
 
 | File | Description |
 |---|---|
-| `manipravaalifier_slp1.onnx` (+ `.onnx.data`) | FP32 opset-18 ONNX graph (Extended-SLP1 Conformer Edit-Tagger + Sanskrit/Tamil ID head) |
-| `manipravaalifier_slp1_int8.onnx` | Single-file dynamic INT8 quantized ONNX graph for lightweight CPU inference |
+| `manipravaalifier_slp1.onnx` | Single-file FP32 opset-18 ONNX graph (`49.9 MB`, 8-layer Extended-SLP1 Conformer Edit-Tagger + Sanskrit/Tamil ID head, 9 epochs on `114,409` dictionary-enriched sequences) |
+| `manipravaalifier_slp1_int8.onnx` | Single-file dynamic INT8 quantized ONNX graph (`13.5 MB`) for lightweight CPU inference |
 | `sanskrit.fst` | `648,251`-entry Extended-SLP1 Sanskrit FST compiled from Monier-Williams, Apte, Śabdasāgara, and `doc_curation` padas/stems |
 | `tamil_native.fst` | `168,555`-entry Extended-SLP1 Native Tamil FST compiled from Madras University Tamil Lexicon, CRE-A, and *Nālāyira Divya Prabandham* |
 | `config.json`, `codec_spec.json`, `train_report.json`, `eval_report.json` | Model architecture metadata, Extended-SLP1 codec spec, training curve, and gold evaluation report |
@@ -35,11 +35,12 @@ Compact CPU-first **Extended-SLP1 Bidirectional Conformer Edit-Tagger** (ONNX FP
 
 | Engine | CER ↓ | WER ↓ | Word Edit Prec ↑ | Word Edit Rec ↑ | Word Edit F1 ↑ | Pure Tamil FP ↓ | CPU Latency |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| No-op (raw `transliterate_tamil`) | `6.39%` | `37.27%` | `100.00%` | `0.00%` | `0.00%` | `0 / 56` | `0.10 ms` |
+| No-op (raw `transliterate_tamil`) | `6.39%` | `37.27%` | `100.00%` | `0.00%` | `0.00%` | `0 / 56` | `0.08 ms` |
 | Legacy `sanscript::tamil::manipravaalify` (`manual.tsv`) | `4.97%` | `29.81%` | `87.80%` | `20.00%` | `32.58%` | `0 / 56` | `0.75 ms` |
-| **Neural ONNX + Dual Sanskrit/Tamil FST** | **`1.32%`** | **`10.14%`** | **`83.03%`** | **`76.11%`** | **`79.42%`** | **`0 / 56`** | **`51.0 ms`** |
+| Neural ONNX v0.2.0 (raw, 1-pass) | `1.15%` | `8.07%` | `87.73%` | `79.44%` | `83.38%` | `0 / 56` | `48.7 ms` |
+| **Neural ONNX v0.2.0 + Dual Sanskrit/Tamil FST** | **`1.13%`** | **`7.87%`** | **`88.89%`** | **`80.00%`** | **`84.21%`** | **`0 / 56`** | **`44.1 ms`** |
 
-- Held-out *Rahasyatraya-sāra* validation (`3,142` sequences): **`93.77%`** char-edit F1 (`0.10%` Tamil char FPR).
+- Held-out *Rahasyatraya-sāra* validation (`3,142` sequences): **`96.25%`** char-edit F1 (`95.49%` precision, `97.02%` recall, `0.044%` Tamil char FPR).
 
 ## Usage
 
