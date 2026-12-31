@@ -43,7 +43,7 @@ pub struct NeuralConfig {
     pub rerank_uncertainty_threshold: f32,
     /// Prefer INT8 quantized ONNX if both FP32 and INT8 exist.
     pub prefer_int8: bool,
-    /// Number of ONNX Runtime intra-op CPU threads (default: `2`, or `ORT_NUM_THREADS` env var).
+    /// Number of ONNX Runtime intra-op CPU threads (default: `1`, or `ORT_NUM_THREADS` env var).
     pub intra_threads: usize,
 }
 
@@ -53,7 +53,7 @@ impl Default for NeuralConfig {
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|&n| n > 0)
-            .unwrap_or(2);
+            .unwrap_or(1);
         Self {
             model_dir: None,
             edit_threshold: 0.50,
@@ -157,6 +157,10 @@ fn load_session(onnx_path: &Path, intra_threads: usize) -> Result<Session, Strin
         .map_err(|e| format!("ort intra_threads: {e}"))?
         .with_inter_threads(1)
         .map_err(|e| format!("ort inter_threads: {e}"))?
+        .with_config_entry("session.intra_op.allow_spinning", "0")
+        .map_err(|e| format!("ort intra_op spinning: {e}"))?
+        .with_config_entry("session.inter_op.allow_spinning", "0")
+        .map_err(|e| format!("ort inter_op spinning: {e}"))?
         .commit_from_file(onnx_path)
         .map_err(|e| format!("ort commit_from_file {}: {e}", onnx_path.display()))
 }

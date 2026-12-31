@@ -114,9 +114,12 @@ enum Cmd {
         model_dir: Option<PathBuf>,
         #[arg(long, default_value_t = 1)]
         passes: usize,
-        /// ONNX Runtime intra-op thread count (default: 2).
-        #[arg(long, default_value_t = 2)]
+        /// ONNX Runtime intra-op thread count (default: 1, gentle on CPU).
+        #[arg(long, default_value_t = 1)]
         threads: usize,
+        /// Self-renice priority for batch work on Unix (default: 19 = lowest CPU priority; 0 = disable).
+        #[arg(long, default_value_t = 19)]
+        nice: i32,
         #[arg(long)]
         int8: bool,
         #[arg(long)]
@@ -144,9 +147,12 @@ enum Cmd {
         model_dir: Option<PathBuf>,
         #[arg(long, default_value_t = 1)]
         passes: usize,
-        /// ONNX Runtime intra-op thread count (default: 2).
-        #[arg(long, default_value_t = 2)]
+        /// ONNX Runtime intra-op thread count (default: 1, gentle on CPU).
+        #[arg(long, default_value_t = 1)]
         threads: usize,
+        /// Self-renice priority for batch work on Unix (default: 19 = lowest CPU priority; 0 = disable).
+        #[arg(long, default_value_t = 19)]
+        nice: i32,
         #[arg(long)]
         int8: bool,
         #[arg(long)]
@@ -375,9 +381,11 @@ fn main() {
             model_dir,
             passes,
             threads,
+            nice,
             int8,
             dry_run,
         } => {
+            maybe_self_renice(nice);
             let prefixes: Vec<String> = keys
                 .split(',')
                 .map(|s| s.trim().to_string())
@@ -440,9 +448,11 @@ fn main() {
             model_dir,
             passes,
             threads,
+            nice,
             int8,
             dry_run,
         } => {
+            maybe_self_renice(nice);
             let ex_sufs: Vec<String> = exclude_suffixes
                 .split(',')
                 .map(|s| s.trim().to_string())
@@ -731,6 +741,29 @@ fn process_matching_details_in_md(
     out.push_str(&md[last_emitted..]);
     Ok((out, count))
 }
+
+#[cfg(unix)]
+fn maybe_self_renice(level: i32) {
+    if level > 0 {
+        let pid = std::process::id().to_string();
+        let lvl = level.min(19).to_string();
+        let _ = std::process::Command::new("renice")
+            .args(["-n", &lvl, "-p", &pid])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let _ = std::process::Command::new("ionice")
+            .args(["-c", "3", "-p", &pid])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(not(unix))]
+fn maybe_self_renice(_level: i32) {}
 
 fn should_skip_batch_relpath(
     rel: &str,
