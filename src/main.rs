@@ -799,7 +799,6 @@ struct MangledScanHit {
 }
 
 const MANGLE_MARKERS: &[&str] = &[
-    "र्त्त",
     "प्रह्म",
     "स्म्रु",
     "अर्त्त",
