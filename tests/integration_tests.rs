@@ -150,11 +150,14 @@ fn test_neural_end_to_end_if_model_present() {
         manipravaalifier::manipravaalify("वेदार्त्तमऱुदियिडुवदु स्म्रुदीदिहासबुराणङ्गळाले।"),
         "वेदार्थमऱुदियिडुवदु स्मृतीतिहासपुराणङ्गळाले।"
     );
-    // Regression checks from real Strī-dharma-paddhati spot-check:
+    // Regression checks from real Strī-dharma-paddhati & Smṛti-muktāphalam spot-checks:
     let sdp1 = manipravaalifier::manipravaalify("विऴित्तबिन् पार्क्कत्तक्कवै तगादवैगळैच् चॊल्लु किऱार् कात्यायनर्:-");
     assert!(sdp1.contains("पार्क्कत्तक्कवै"), "Tamil `पार्क्कत्तक्कवै` must stay untouched, got: {sdp1}");
     let sdp2 = manipravaalifier::manipravaalify("ऎव्विडत्तिल् प्राह्म मुहुर्त्तत्तिल् तम्बदिगळ् सयनत्तै सेविक्किऱार्गळो अन्द वीडु च्मसान समम्.");
     assert!(!sdp2.contains("र्त्द"), "Must not emit illegal mixed-voicing cluster `र्त्द`, got: {sdp2}");
+    let sm1 = manipravaalifier::manipravaalify("रिक्, यजुस्, साम, अदर्व वेदङ्गळ् नाऩ्गैयुम् वेदम् ऎऩ्ऱ सॊल् कुऱिप्पिडुम्।");
+    assert!(sm1.contains("साम,"), "Must not truncate `साम` -> `स`, got: {sm1}");
+    assert!(sm1.contains("अथर्व"), "Must still restore `अदर्व` -> `अथर्व`, got: {sm1}");
     // Pure Tamil must remain 100% untouched
     let pure_tam = "उयर्वऱ उयर्नलम् उडैयवऩ् यवऩवऩ् मयर्वऱ मदिनलम् अरुळिऩऩ् यवऩवऩ्।";
     assert_eq!(manipravaalifier::manipravaalify(pure_tam), pure_tam);

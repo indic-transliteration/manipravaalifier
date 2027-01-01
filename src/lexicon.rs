@@ -244,6 +244,40 @@ pub fn has_illegal_mixed_voicing_stop_cluster(eslp: &[u8]) -> bool {
     false
 }
 
+#[inline]
+fn is_vowel_eslp(b: u8) -> bool {
+    matches!(
+        b,
+        b'a' | b'A' | b'i' | b'I' | b'u' | b'U' | b'f' | b'F' | b'x' | b'X' | b'e' | b'E' | b'o' | b'O' | b'@' | b'#'
+    )
+}
+
+/// Returns `true` if `ops` deletes a solitary non-glide consonant (not adjacent to any other
+/// consonant — i.e., intervocalic or word-boundary `V C V` / `V C #`, like `साम` -> `स`),
+/// or deletes a word-final inherent `a` (`साम` -> `सम्`, since Tamil never adds epenthetic final `-a`).
+/// Genuine Tamil-mangling consonant deletions only occur in consonant clusters (geminate collapse
+/// `र्त्त->र्थ`/`स्वर्क्क->स्वर्ग`, `म्ह->ह्म`, `यक्ञ->यज्ञ`) or Tamil glides `y`/`v`.
+#[inline]
+pub fn has_illegal_solitary_consonant_deletion(word_eslp: &[u8], ops: &[u16]) -> bool {
+    let n = word_eslp.len().min(ops.len());
+    for i in 0..n {
+        if ops[i] == crate::codec::OP_DEL {
+            let c = word_eslp[i];
+            if i + 1 == n && c == b'a' {
+                return true;
+            }
+            if !is_vowel_eslp(c) && c != b'y' && c != b'v' {
+                let prev_cons = i > 0 && !is_vowel_eslp(word_eslp[i - 1]);
+                let next_cons = i + 1 < n && !is_vowel_eslp(word_eslp[i + 1]);
+                if !prev_cons && !next_cons {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Tamil verbal / participial / compound endings in Extended-SLP1 (checked by `is_native_tamil`).
 const TAMIL_VERBAL_SUFFIXES_ESLP: &[&str] = &[
     "ttakkavE",
@@ -625,6 +659,10 @@ impl SanskritLexicon {
         let input_has_mixed_voicing = has_illegal_mixed_voicing_stop_cluster(word_eslp);
         let base_has_new_mixed_voicing =
             !input_has_mixed_voicing && has_illegal_mixed_voicing_stop_cluster(&base_cand);
+        let base_has_illegal_del = has_illegal_solitary_consonant_deletion(word_eslp, base_ops);
+        if base_has_illegal_del && self.contains_slp1(word_eslp) {
+            return vec![OP_KEEP; n];
+        }
         let has_tam_excl = word_eslp
             .iter()
             .any(|&b| matches!(b, b'V' | b'Z' | b'$' | b'@' | b'#'));
@@ -632,11 +670,13 @@ impl SanskritLexicon {
 
         // Dual-dictionary OOV rescue mode:
         // When the neural 1-best is NOT attested in `sanskrit.fst` AND input is NOT a native Tamil word
-        // (or introduces a phonotactically illegal mixed-voicing stop cluster like `मुहुर्त्दत्तिल्`),
+        // (or introduces a phonotactically illegal mixed-voicing stop cluster like `मुहुर्त्दत्तिल्`,
+        // or deletes a solitary intervocalic consonant like `साम` -> `स`),
         // inspect the 5 least-confident positions regardless of threshold so `sanskrit.fst` (MW+Apte+DCS)
         // can rescue overconfident single-char slips (e.g. अधातो->अथातो, स्वयम्बुवा->स्वयम्भुवा,
         // पापिष्टन्->पापिष्ठन्, विदवै->विधवै, च्मसान->श्मशान, पुभुक्षु->बुभुक्षु, समस्कृत->संस्कृत).
-        let oov_rescue = (!input_is_native_tamil && base_bonus == 0.0) || base_has_new_mixed_voicing;
+        let oov_rescue =
+            (!input_is_native_tamil && base_bonus == 0.0) || base_has_new_mixed_voicing || base_has_illegal_del;
 
         let mut uncertain_positions: Vec<(usize, Vec<(u16, f32)>)> = Vec::new();
         for i in 0..n {
@@ -684,9 +724,9 @@ impl SanskritLexicon {
         }
 
         // Always include all-KEEP in beam if input is an attested native Tamil word
-        // or if the base prediction introduces an illegal mixed-voicing stop cluster!
+        // or if the base prediction introduces an illegal mixed-voicing stop cluster or truncation!
         let all_keep_ops = vec![OP_KEEP; n];
-        if (input_is_native_tamil || base_has_new_mixed_voicing)
+        if (input_is_native_tamil || base_has_new_mixed_voicing || base_has_illegal_del)
             && !beam.iter().any(|(o, _)| o == &all_keep_ops)
         {
             let mut keep_delta = 0.0f32;
@@ -745,7 +785,12 @@ impl SanskritLexicon {
             } else {
                 0.0
             };
-            let total = neural_delta + skt_bonus + tam_keep_bonus + tam_guard + voicing_penalty;
+            let del_penalty = if !is_keep && has_illegal_solitary_consonant_deletion(word_eslp, &ops) {
+                -10.0
+            } else {
+                0.0
+            };
+            let total = neural_delta + skt_bonus + tam_keep_bonus + tam_guard + voicing_penalty + del_penalty;
             if total > best_total {
                 best_total = total;
                 best_ops = ops;

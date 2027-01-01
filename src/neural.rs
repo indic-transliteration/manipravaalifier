@@ -405,6 +405,16 @@ pub fn neural_manipravaalify(
                         }
                     }
 
+                    // Guard 4: Never delete a solitary non-glide consonant (e.g. `साम` -> `स`).
+                    if crate::lexicon::has_illegal_solitary_consonant_deletion(
+                        word_slice,
+                        &ops[w_start..w_end],
+                    ) {
+                        for op in ops.iter_mut().take(w_end).skip(w_start) {
+                            *op = OP_KEEP;
+                        }
+                    }
+
                     w_start = w_end;
                 } else {
                     w_start += 1;
